@@ -422,6 +422,9 @@ public struct AdvertisementScan: AsyncSequence, Sendable {
   /// Request cancellation once. This acknowledges the request, not radio disconnection.
   public func requestDisconnection(from peripheral: Peripheral) throws(RequestError) {
     guard let source = store.source(for: peripheral) else { throw .unknownDevice }
+    // Overflow may have stopped capture before the consumer gets its turn.
+    // Retire only that adapter. Flushing a healthy one can start queued writes.
+    if peripheral.peripheralDelegate?.overflowed == true { peripheral.flushCallbacks() }
     switch peripheral.link.current.phase {
     case .disconnected, .failedToConnect, .disconnecting: return
     case .connecting, .connected: break

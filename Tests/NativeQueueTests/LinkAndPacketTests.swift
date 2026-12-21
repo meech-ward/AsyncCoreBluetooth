@@ -157,7 +157,8 @@ struct LinkAndPacketTests {
       try await replies.next(isolation: #isolation)
     }
     #expect(try await replies.next(isolation: #isolation) == nil)
-    #expect(Peripheral.packetError(reason: nil, requested: false, reconnecting: false) != nil)
+    let unexplained = Peripheral.packetError(reason: nil, requested: false, reconnecting: false)
+    #expect(unexplained as? PeripheralConnectionError == .disconnectedWhileWorking)
     let stopped = makeMeasurement()
     var idle = stopped.handle.packets().makeAsyncIterator()
     let clean = Peripheral.packetError(reason: nil, requested: true, reconnecting: false)

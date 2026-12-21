@@ -137,7 +137,7 @@ Omit options to join an existing attempt with its current settings. Explicit `Co
 
 A connection belongs to one session. A disconnect can interrupt any command. After reconnecting, rediscover services and characteristics with the new connection. Commands are never replayed.
 
-The `notifications(for:in:)` loop follows a **system reconnect**, rediscovers the characteristic and resumes delivery. A terminal disconnect ends the loop, throwing if there was an error. Powering off Bluetooth ends the session even with `autoReconnect`. Wait for `.poweredOn`, retrieve or rediscover the peripheral, connect again and start a new loop. A later manual connection also needs a new loop. Use device sequence numbers to detect missed measurements during an outage.
+The `notifications(for:in:)` loop follows a **system reconnect**, rediscovers the characteristic and resumes delivery. A clean requested disconnect ends the loop. An unexpected final drop throws the reported error or `PeripheralConnectionError.disconnectedWhileWorking` if Core Bluetooth provides no reason. Powering off Bluetooth ends the session even with `autoReconnect`. Wait for `.poweredOn`, retrieve or rediscover the peripheral, connect again and start a new loop. A later manual connection also needs a new loop. Use device sequence numbers to detect missed measurements during an outage.
 
 ## Notifications and command replies
 

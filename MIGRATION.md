@@ -16,7 +16,7 @@ The connection and state examples below apply to the 1.0 maintenance line too. Y
 
 SwiftPM resolves one version per package identity. Migrate app code that imports AsyncObservable directly before switching Bluetooth. If you need to stage the work, first move preference access and state consumers behind app-owned functions while still on 1.x. Then update both requirements together. A target that only imports AsyncCoreBluetooth needs no helper imports.
 
-A manual reader belongs to one characteristic on one link. After the accepted packets drain, a clean local disconnect ends the loop. A dropped link throws its Core Bluetooth error, or `PeripheralConnectionError.disconnectedWhileWorking` when no reason is available. Service invalidation and new readers on expired handles throw `PeripheralOperationError.invalidated`. A system reconnect needs a new handle and a new manual reader. Use `notifications(for:in:)` if you want that recovery handled for you.
+A manual reader belongs to one characteristic on one link. After the accepted packets drain, a clean local disconnect ends the loop. A dropped link throws its Core Bluetooth error, or `PeripheralConnectionError.disconnectedWhileWorking` when no reason is available. Service invalidation and new readers on expired handles throw `PeripheralOperationError.invalidated`. A system reconnect needs a new handle and a new manual reader. Use `notifications(for:in:)` for automatic recovery during a system reconnect. Both readers report an unexpected final drop even when the system gives no reason.
 
 Both lines keep the original handle when you discover another characteristic on its live service. Rediscover attributes after a disconnect.
 

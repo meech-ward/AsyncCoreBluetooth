@@ -16,6 +16,8 @@ extension Peripheral {
   /// Use connect first to await the original attempt and its error. Joining an idle
   /// device throws notConnected. Only a system reconnect resumes delivery.
   ///
+  /// A clean requested disconnect ends the loop. An unexpected final drop
+  /// throws the reported error or PeripheralConnectionError.disconnectedWhileWorking.
   /// Each loop starts listening on its first next() and has its own bounded buffer.
   /// Readers of the same unique service and characteristic share one subscription.
   /// Leaving a loop removes its reader. The last reader requests a disable only
@@ -112,9 +114,9 @@ extension Peripheral {
 
   // Called after the disconnect and system-reconnect decision in the same actor turn.
   // A later explicit connect must not revive subscriptions from a terminal disconnect.
-  func notificationsChangedConnection() {
+  func notificationsChangedConnection(disconnectError: (any Error)? = nil) {
     switch connectionState.current {
-    case .disconnected(let error): endNotifications(error)
+    case .disconnected(let error): endNotifications(disconnectError ?? error)
     case .failedToConnect(let error): endNotifications(error)
     case .unavailable: endNotifications(PeripheralOperationError.notConnected)
     default:

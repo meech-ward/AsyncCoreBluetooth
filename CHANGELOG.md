@@ -6,7 +6,7 @@ See [migration from 0.3.3 or 1.x](MIGRATION.md) for source and runtime changes.
 
 ### Breaking changes
 
-- `packets()` drains accepted values and reports link loss or service invalidation. A clean requested disconnect ends normally.
+- `packets()` reports link loss or service invalidation. Both `packets()` and `notifications(for:in:)` drain accepted values and report unexpected final disconnects even when Core Bluetooth supplies no error. A clean requested disconnect ends normally.
 - The [package](Package.swift) targets Swift 6.4, iOS 18, macOS 15, watchOS 11, tvOS 18 and visionOS 2. It uses Core Bluetooth directly and versioned dependencies. CoreBluetoothMock and the `forceMock` initializer option are gone.
 - `connect` waits for a `Peripheral.Connection`. Session-bound commands use that connection. Connection state, connection requests and disconnection requests have separate APIs.
 - Read current state with `.current`, participate in Observation with `.tracked` or sample the latest state with `.latestValues`. Use dedicated streams for repeated events.
@@ -15,6 +15,10 @@ See [migration from 0.3.3 or 1.x](MIGRATION.md) for source and runtime changes.
 - Lookups throw while the manager is unavailable. Repeated discovery refreshes the existing device name.
 - L2CAP channel opening and metadata remain in the main product. Stream access requires the native interop product.
 - Native access and delegate forwarding moved to the optional `AsyncCoreBluetoothInterop` product.
+
+### Fixed
+
+- Allow immediate disconnect after callback overflow, even when the queued callbacks have yet to drain.
 
 ### New capabilities
 

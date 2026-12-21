@@ -49,7 +49,7 @@ private enum PeripheralEvent {
   var pendingChannelPSM: CBL2CAPPSM?
   private(set) var sequence: UInt64 = 0
   private var stopped = false
-  fileprivate private(set) var overflowed = false
+  private(set) var overflowed = false
   fileprivate var draining = false
   fileprivate var events: Deque<PeripheralEvent> = []
   // Only the wake-up signal may coalesce. The buffer keeps every accepted

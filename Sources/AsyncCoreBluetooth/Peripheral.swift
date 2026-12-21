@@ -144,14 +144,15 @@ public enum PeripheralConnectionPhase: Equatable, Sendable {
   }
 
   func setConnectionState(_ state: PeripheralConnectionPhase, reconnecting: Bool = false) {
+    var disconnectError: (any Error)?
     switch state {
     case .disconnected(let reason):
-      let packetError = Self.packetError(
+      disconnectError = Self.packetError(
         reason: reason,
         requested: link.current.phase == .disconnecting,
         reconnecting: reconnecting
       )
-      finishDisconnectedSession(packetError: packetError)
+      finishDisconnectedSession(packetError: disconnectError)
       if !reconnecting { requestedOptions = nil }
     case .failedToConnect(let error):
       finishDisconnectedSession(packetError: error)
@@ -173,7 +174,7 @@ public enum PeripheralConnectionPhase: Equatable, Sendable {
       restoring: owner?.bleState.current != .poweredOn
     )
     if reconnecting { _connectionState.update(.connecting) }
-    notificationsChangedConnection()
+    notificationsChangedConnection(disconnectError: disconnectError)
   }
 
   // A nil callback error alone is insufficient evidence of a clean local stop.
