@@ -1,6 +1,6 @@
 # Async Core Bluetooth
 
-**Release candidate** · The versioned installation instructions below apply after 1.0.0 ships. CI tests unpublished dependencies using temporary local tags on the runner. Cloning this branch alone requires those dependencies to have been released.
+**Release candidate** · The versioned installation instructions below apply after 1.0.0 ships. To test this branch before then, clone [AsyncObservable 1.x](https://github.com/meech-ward/AsyncObservable/tree/release/1.x) into a sibling directory named `AsyncObservable`. In a temporary copy of this checkout, replace the AsyncObservable dependency in `Package.swift` with `.package(path: "../AsyncObservable")`. Keep the trailing comma and run `swift test -c release -j 2` with Xcode selected. CI uses temporary tags on the runner to test the version requirements.
 
 **1.x** keeps the 0.3.3 Bluetooth calls and targets Swift 6. Apps using the mock directly need [a migration](MIGRATION.md#update-mock-clients).
 
@@ -15,7 +15,7 @@ Use Swift concurrency to scan for nearby Bluetooth Low Energy devices, connect, 
 
 The package uses Swift 6 and targets iOS 17, macOS 14, watchOS 10, tvOS 17, and visionOS 2 or newer. In Xcode, add [AsyncCoreBluetooth](https://github.com/meech-ward/AsyncCoreBluetooth.git) from `1.0.0` up to the next major version and link the `AsyncCoreBluetooth` product.
 
-We compiled and linked clients for all five deployment targets with Apple Swift 6.4. The 1.x radio tests ran on a Mac with an ESP32-C6. Earlier Swift 6 toolchains and the oldest declared OS versions remain unverified.
+We compiled and linked clients for all five deployment targets with Apple Swift 6.4. The 1.x radio tests ran on a Mac with an ESP32-C6. The Mac test suite also ran with Apple Swift 6.3.3. Earlier compilers and the oldest declared OS versions remain unverified.
 
 In SwiftPM add `.package(url: "https://github.com/meech-ward/AsyncCoreBluetooth.git", from: "1.0.0")` and link `.product(name: "AsyncCoreBluetooth", package: "AsyncCoreBluetooth")` in your target. The package uses AsyncObservable 1.x, requires Nordic 1.1.2, and accepts Swift Collections 1.x starting at 1.1.6. [Check your existing requirements](MIGRATION.md) before upgrading.
 
@@ -45,7 +45,7 @@ Keep one `CentralManager` alive for the session. Iterate `await central.start()`
 | Read the most recent success | `await level.value.current` | Optional snapshot. A failed read preserves the previous value. |
 | Render it in SwiftUI | `level.value.observable` | Reads the latest snapshot on the main actor. SwiftUI can combine several changes into one refresh. |
 | Replay state and follow it | `await device.connectionState.stream` | Each access creates an independent subscription with current state followed by changes. |
-| Follow a characteristic | `await level.value.stream` | The cached value if present, then successful updates including repeated bytes. |
+| Follow a characteristic | `await level.value.stream` | The cached value if present, then successful updates including repeated bytes. Disconnecting can leave this stream waiting. |
 
 The radio runs on a private serial queue by default. The mock uses the main queue for its timers by default. Pass `queue:` to set a target explicitly. Read `level.value.observable` directly from a main-actor SwiftUI view. From another actor use `let reading = await level.value` once, then read `reading.current` and `reading.stream` synchronously. Stop readers you no longer need. Legacy state streams buffer without a size limit.
 
@@ -82,7 +82,7 @@ func startHeartRate(on device: Peripheral) async throws -> Characteristic {
 }
 ```
 
-That example assumes the device exposes both fields. Follow `await measurement.value.stream` for its cached reading and updates. To collect every update from the start, get the stream before enabling notifications. Have the session owner disable notifications when finished. Cancel the reader when the session ends. A successful disable returns `false`, the confirmed setting.
+That example assumes the device exposes both fields. Follow `await measurement.value.stream` for its cached reading and updates. To collect every update from the start, get the stream before enabling notifications. Have the session owner disable notifications when finished. Watch `device.connectionState.stream` separately. On disconnect, cancel the reader even if you still hold the characteristic. Waiting for the value stream to end can stall reconnection. After reconnecting, rediscover the characteristic, start a new reader and enable notifications again. A successful disable returns `false`, the confirmed setting.
 
 Apple delivers [reads and notifications through one callback](https://developer.apple.com/documentation/corebluetooth/cbperipheraldelegate/peripheral%28_%3Adidupdatevaluefor%3Aerror%3A%29-1xyna). A read while subscribed to the same characteristic throws `PeripheralOperationError.readWhileNotifying`. Finish pending reads before changing notification state. If an outside subscription change interrupts a read, later reads can throw `.ambiguousRead` until reconnect. Raw delegate access is an escape hatch. Issuing competing commands or replacing delegates defeats request matching.
 

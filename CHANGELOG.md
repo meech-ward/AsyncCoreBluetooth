@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve the first characteristic and its notifications when discovering another on the same live service ([#6](https://github.com/meech-ward/AsyncCoreBluetooth/issues/6)).
 - Match replies to the live attribute in the current session. Capture notification bytes on receipt. Cancel pending work on invalidation and disconnect. Drain an outstanding reply before issuing a matching command after task cancellation.
 - Separate scan cancellation from connection lifetimes. Ignore stale queued connection outcomes. Release queued advertisements when a scan ends.
+- Preserve the bytes of sliced `Data` for both write modes. Nordic’s mock can now handle a sliced LED request without trapping.
 - Keep synchronous SwiftUI reads and stop refreshing inactive views. The Bluetooth executor uses a private serial queue by default.
 
 ### Added

@@ -22,6 +22,16 @@ extension BluetoothTests {
       #expect(sent == value)
     }
 
+    @Test("A sliced acknowledged write reaches the mock at index zero")
+    func acknowledgedSlice() async throws {
+      let connection = try await TestConnection()
+      let payload = Data([0xFF, 1]).dropFirst()
+      try await connection.device.writeValueWithResponse(payload, for: connection.characteristic)
+      let received = try #require(connection.delegate.writeData)
+      #expect(received == Data([1]))
+      #expect(received.startIndex == 0)
+    }
+
     @Test("A command can be a slice of a larger message")
     func commandSlice() async throws {
       let connection = try await TestConnection()

@@ -23,7 +23,7 @@ extension Peripheral {
     try validateWrite(value, for: characteristic, type: .withResponse)
     let raw = characteristic.characteristic
     try await perform(writes, for: raw) { peripheral in
-      peripheral.cbPeripheral.writeValue(value, for: raw, type: .withResponse)
+      peripheral.cbPeripheral.writeValue(value.zeroBased, for: raw, type: .withResponse)
     }
   }
 
@@ -33,9 +33,7 @@ extension Peripheral {
   public func writeValueWithoutResponse(_ value: Data, for characteristic: Characteristic) {
     do {
       try validateWrite(value, for: characteristic, type: .withoutResponse)
-      // Nordic 1.1.2 indexes commands from zero, even for Data slices.
-      let data = value.startIndex == 0 ? value : Data(value)
-      pendingWrites.append(PendingWrite(data: data, characteristic: characteristic))
+      pendingWrites.append(PendingWrite(data: value.zeroBased, characteristic: characteristic))
       drainWrites()
     }
     catch {
@@ -69,4 +67,9 @@ extension Peripheral {
   func discardPendingWrites(for invalidated: Set<ObjectIdentifier>) {
     pendingWrites.removeAll { invalidated.contains(ObjectIdentifier($0.characteristic.characteristic)) }
   }
+}
+
+private extension Data {
+  // Nordic 1.1.2 indexes commands and Blinky LED requests from zero, even for slices.
+  var zeroBased: Data { startIndex == 0 ? self : Data(self) }
 }
