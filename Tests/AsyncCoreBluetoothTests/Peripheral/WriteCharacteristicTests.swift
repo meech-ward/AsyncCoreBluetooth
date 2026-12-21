@@ -1,66 +1,46 @@
-@preconcurrency import CoreBluetoothMock
+import Foundation
 import Testing
 
 @testable import AsyncCoreBluetooth
 
-@Suite(.serialized) struct WriteCharacteristicTests {
-  var centralManager: CentralManager!
-
-  let mockPeripheralDelegate = MockPeripheral.Delegate()
-  lazy var mockPeripheral: CBMPeripheralSpec = MockPeripheral.makeDevice(
-    delegate: mockPeripheralDelegate, isKnown: true)
-
-  var peripheral: Peripheral!
-  var service: Service!
-  var characteristic: Characteristic!
-  init() async throws {
-    CBMCentralManagerMock.simulateInitialState(.poweredOff)
-    CBMCentralManagerMock.simulatePeripherals([mockPeripheral])
-    CBMCentralManagerMock.simulateInitialState(.poweredOn)
-
-    centralManager = CentralManager(forceMock: true)
-    _ = await centralManager.start().first(where: { $0 == .poweredOn })
-
-    peripheral = await centralManager.retrievePeripherals(withIdentifiers: [
-      mockPeripheral.identifier
-    ])[0]
-    _ = await centralManager.connect(peripheral).first(where: { $0 == .connected })
-
-    let services = try await peripheral.discoverServices([MockPeripheral.UUIDs.Device.service])
-    guard let service = services[MockPeripheral.UUIDs.Device.service] else {
-      Issue.record("couldn't get device")
-      return
+extension BluetoothTests {
+  struct WriteCharacteristicTests {
+    @Test("Write with response reaches the peripheral", arguments: 1...20)
+    func acknowledgedWrite(count: Int) async throws {
+      let connection = try await TestConnection()
+      let value = Data(repeating: 0xAA, count: count)
+      try await connection.device.writeValueWithResponse(value, for: connection.characteristic)
+      #expect(connection.delegate.writeData == value)
     }
-    self.service = service
 
-    let characteristics = try await peripheral.discoverCharacteristics(
-      [MockPeripheral.UUIDs.Device.characteristic], for: service)
-    guard let characteristic = characteristics[MockPeripheral.UUIDs.Device.characteristic] else {
-      Issue.record("couldn't get characteristic")
-      return
+    @Test("Write without response reaches the peripheral", arguments: 1...4)
+    func writeCommand(count: Int) async throws {
+      let connection = try await TestConnection()
+      let value = Data(repeating: 0xBB, count: count)
+      await connection.device.writeValueWithoutResponse(value, for: connection.characteristic)
+      let sent = await connection.delegate.commands.first(where: { _ in true })
+      #expect(sent == value)
     }
-    self.characteristic = characteristic
+
+    @Test("A command can be a slice of a larger message")
+    func commandSlice() async throws {
+      let connection = try await TestConnection()
+      let payload = Data([0xFF, 1, 2, 3]).dropFirst()
+      await connection.device.writeValueWithoutResponse(payload, for: connection.characteristic)
+      let sent = await connection.delegate.commands.first(where: { _ in true })
+      #expect(sent == Data([1, 2, 3]))
+    }
+
+    @Test("Writes respect the outgoing command buffer")
+    func waitForCapacity() async throws {
+      let connection = try await TestConnection()
+      let values = (0..<32).map { Data([UInt8($0)]) }
+      for value in values {
+        await connection.device.writeValueWithoutResponse(value, for: connection.characteristic)
+      }
+      var received = [Data]()
+      for await value in connection.delegate.commands.prefix(values.count) { received.append(value) }
+      #expect(received == values)
+    }
   }
-
-  // MARK: - Write Without Response
-
-  @Test("Write characteristic writes data", arguments: ["test", "test2", "test3", "test4"])
-  func test_writeCharacteristic(_ testData: String) async throws {
-
-    mockPeripheralDelegate.readData = testData.data(using: .utf8)
-
-    await peripheral.writeValueWithoutResponse(
-      testData.data(using: .utf8)!, for: characteristic)
-  }
-
-  // MARK: - Write With Response
-
-  @Test("Write characteristic returns data", arguments: ["test", "test2", "test3", "test4", "test5", "test6", "test7", "test8", "test9", "test10", "test11", "test12", "test13", "test14", "test15", "test16", "test17", "test18", "test19", "test20"])
-  func test_writeCharacteristic_returnsData(_ testData: String) async throws {
-
-    mockPeripheralDelegate.readData = testData.data(using: .utf8)
-
-    try await peripheral.writeValueWithResponse(testData.data(using: .utf8)!, for: characteristic)
-  }
-
 }

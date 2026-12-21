@@ -1,15 +1,15 @@
 @Tutorials(name: "AsyncCoreBluetooth") {
-    @Intro(title: "Meet AsyncCoreBluetooth") {
-        Setup a BLE Central to connect to an external Peripheral.
-        
-        @Image(source: ble-intro.png, alt: "BLE")
-    }
-    
-    @Chapter(name: "AsyncCoreBluetooth Essentials") {
-        @Image(source: ble-chapter1.png, alt: "ble")
-        
-        Create a BLE Central to connect to an external Peripheral.
-        
-        @TutorialReference(tutorial: "doc:Creating-Central")
-    }
+  @Intro(title: "Connect to a Bluetooth device") {
+    Build a small Swift client that finds a nearby device and shows its signal strength.
+
+    @Image(source: ble-intro.png, alt: "Bluetooth Low Energy devices")
+  }
+
+  @Chapter(name: "Discovery and connection") {
+    @Image(source: ble-chapter1.png, alt: "A Bluetooth central and peripheral")
+
+    Follow a device from the first advertisement to a connected SwiftUI view.
+
+    @TutorialReference(tutorial: "doc:Creating-Central")
+  }
 }

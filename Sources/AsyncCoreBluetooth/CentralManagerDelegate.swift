@@ -1,150 +1,161 @@
 @preconcurrency import CoreBluetoothMock
+import DequeModule
 import Foundation
+import os
 
-// CBMCentralManagerDelegate
-extension CentralManager {
-  func centralManagerDidUpdateState(_ central: CBMCentralManager) async {
-    _bleState.update(central.state)
-    delegate?.centralManagerDidUpdateState(central)
+/// A single consumer applies callbacks in delivery order, even when processing one
+/// of them requires a hop to a peripheral actor. Never retain the owner while idle.
+final class CentralManagerDelegate: CBMCentralManagerDelegate, Sendable {
+  // CBMPeripheral and the two SDK dictionaries have no Sendable conformance.
+  // Keep these inputs private to the delegate-to-manager handoff. The manager
+  // and its peripherals run on the same serial queue as native delivery.
+  enum Callback: @unchecked Sendable {
+    case state(CBMManagerState)
+    case restore([String: Any], scanID: UUID?)
+    case discovery(CBMPeripheral, [String: Any], NSNumber, scanID: UUID)
+    case connected(CBMPeripheral, sequence: UInt64)
+    case failed(CBMPeripheral, Error?, sequence: UInt64)
+    case disconnected(CBMPeripheral, timestamp: CFAbsoluteTime?, isReconnecting: Bool, error: Error?, sequence: UInt64)
+    case connection(CBMConnectionEvent, CBMPeripheral)
+    case authorization(CBMPeripheral)
   }
 
-  func centralManager(_ central: CBMCentralManager, willRestoreState dict: [String: Any]) {
-    print("centralManager \(central) willRestoreState \(dict). Not yet implemented.")
-  }
+  // Only the wake-up signal can coalesce. Keep the actual callbacks in order
+  // so ending a scan can discard its backlog without dropping control events.
+  private struct Inbox: Sendable {
+    var callbacks: Deque<Callback> = []
+    var scanID: UUID?
+    var discoveries = 0
+    var pendingPowerLosses = 0
+    var connectionSequence: UInt64 = 0
 
-  func centralManager(_ central: CBMCentralManager, didDiscover peripheralWrapper: PeripheralWrapper, advertisementData: [AdvertisementDataValue], rssi RSSI: NSNumber) async {
-    let cbPeripheral = peripheralWrapper.peripheral
-    let originalFormatAdvertisementData: [String: Any] = Dictionary(
-      uniqueKeysWithValues: advertisementData.map { ($0.key, $0.originalValue) }
-    )
-    delegate?.centralManager(central, didDiscover: cbPeripheral, advertisementData: originalFormatAdvertisementData, rssi: RSSI)
-    if !addPeripheralsScannedId(id: cbPeripheral.identifier) {
-      print("already exists, don't do anything with it")
-      // the peripheral with identifier already exists
-      return
+    mutating func pop() -> Callback? {
+      let callback = callbacks.popFirst()
+      if case .discovery = callback { discoveries -= 1 }
+      return callback
     }
-    let p =
-      if let peripheral = await Peripheral.getPeripheral(cbPeripheral: cbPeripheral) {
-        peripheral
-      }
-      else {
-        await Peripheral.createPeripheral(cbPeripheral: cbPeripheral)
-      }
 
-    _peripheralsScanned.mutate { $0.append(p) }
-    guard let scanForPeripheralsContinuation = scanForPeripheralsContinuation else {
-      return
+    mutating func nextConnectionSequence() -> UInt64 {
+      connectionSequence += 1
+      return connectionSequence
     }
-    scanForPeripheralsContinuation.yield(p)
   }
 
-  func centralManager(_ central: CBMCentralManager, didConnect cbPeripheral: CBMPeripheral) async {
-    delegate?.centralManager(central, didConnect: cbPeripheral)
-    print(cbPeripheral.identifier, "didConnect")
-    let state: PeripheralConnectionState = .connected
-    await updatePeripheralConnectionState(peripheralUUID: cbPeripheral.identifier, state: state)
-  }
+  private let inbox = OSAllocatedUnfairLock(initialState: Inbox())
+  private let wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+  private let consumer: Task<Void, Never>
 
-  func centralManager(_: CBMCentralManager, didFailToConnect cbPeripheral: CBMPeripheral, error: Error?) async {
-    print(cbPeripheral.identifier, "didFailToConnect", error ?? "")
-    let error = error as? CBMError ?? CBMError(.unknown)
-    let state: PeripheralConnectionState = .failedToConnect(error)
-    await updatePeripheralConnectionState(peripheralUUID: cbPeripheral.identifier, state: state)
-  }
-
-  func centralManager(_: CBMCentralManager, didDisconnectPeripheral cbPeripheral: CBMPeripheral, error: Error?) async {
-    print(cbPeripheral.identifier, "didDisconnectPeripheral", error ?? "")
-    let error = error as? CBMError
-    let state: PeripheralConnectionState = .disconnected(error)
-    await updatePeripheralConnectionState(peripheralUUID: cbPeripheral.identifier, state: state)
-  }
-
-  func centralManager(_ central: CBMCentralManager, connectionEventDidOccur event: CBMConnectionEvent, for cbPeripheral: CBMPeripheral) async {
-    print("centralManager \(central) connectionEventDidOccur \(event) for \(cbPeripheral). Not yet implemented.")
-  }
-
-  func centralManager(_ central: CBMCentralManager, didUpdateANCSAuthorizationFor cbPeripheral: CBMPeripheral) {
-    print("centralManager \(central) didUpdateANCSAuthorizationFor \(cbPeripheral). Not yet implemented.")
-  }
-
-  func centralManager(_ central: CBMCentralManager, didDisconnectPeripheral peripheral: CBMPeripheral, timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?) {
-    print("centralManager \(central) didDisconnectPeripheral \(peripheral) timestamp \(timestamp) isReconnecting \(isReconnecting) error \(String(describing: error)). Not yet implemented.")
-  }
-}
-
-class CentralManagerDelegate: NSObject, CBMCentralManagerDelegate, @unchecked Sendable {
-  let centralManager: CentralManager
   init(centralManager: CentralManager) {
-    self.centralManager = centralManager
+    consumer = Task { [weak centralManager, inbox, stream = wake.stream] in
+      for await _ in stream {
+        while let callback = inbox.withLock({ $0.pop() }) {
+          guard let centralManager, !Task.isCancelled else { return }
+          await centralManager.receive(callback)
+        }
+      }
+    }
+  }
+
+  deinit {
+    consumer.cancel()
+    wake.continuation.finish()
+  }
+
+  private func capture(_ makeCallback: (inout Inbox) -> Callback?) {
+    // The nonescaping factory runs on this delegate thread. Only the
+    // resulting Callback crosses into the asynchronous consumer.
+    let shouldWake = inbox.withLockUnchecked { inbox in
+      guard let callback = makeCallback(&inbox) else { return false }
+      inbox.callbacks.append(callback)
+      return inbox.callbacks.count == 1
+    }
+    if shouldWake { wake.continuation.yield() }
+  }
+
+  var lastConnectionSequence: UInt64 { inbox.withLock { $0.connectionSequence } }
+
+  var hasPendingPowerLoss: Bool { inbox.withLock { $0.pendingPowerLosses > 0 } }
+
+  func didProcessPowerLoss() {
+    inbox.withLock { $0.pendingPowerLosses -= 1 }
+  }
+
+  func setScanID(_ id: UUID) {
+    inbox.withLock { $0.scanID = id }
+  }
+
+  func isActiveScan(_ id: UUID) -> Bool {
+    inbox.withLock { $0.scanID == id }
+  }
+
+  // A consumer can disappear on any executor. Mark the scan as abandoned
+  // synchronously, before scheduling the actual radio stop on the manager.
+  func endScan(_ id: UUID) {
+    let retired = inbox.withLock { inbox -> Deque<Callback>? in
+      guard inbox.scanID == id else { return nil }
+      inbox.scanID = nil
+      guard inbox.discoveries > 0 else { return nil }
+      let previous = inbox.callbacks
+      inbox.callbacks.removeAll {
+        if case .discovery = $0 {
+          true
+        }
+        else {
+          false
+        }
+      }
+      inbox.discoveries = 0
+      return previous
+    }
+    // Releasing an arbitrary advertisement payload can run client deinitializers.
+    withExtendedLifetime(retired) {}
   }
 
   func centralManagerDidUpdateState(_ central: CBMCentralManager) {
-    Task {
-      await centralManager.centralManagerDidUpdateState(central)
+    let state = central.state
+    capture { inbox in
+      if state != .poweredOn { inbox.pendingPowerLosses += 1 }
+      return .state(state)
     }
   }
 
-  func centralManager(_: CBMCentralManager, willRestoreState dict: [String: Any]) {
-    print(dict)
-    //    Task {
-    //      let d = dict
-    //      await centralManager.centralManager(central, willRestoreState: d)
-    //      await centralManager.delegate?.centralManager(central, willRestoreState: d)
-    //    }
-  }
-
-  private func parseAdvertisementData(_ advertisementData: [String: Any]) -> [AdvertisementDataValue] {
-    return advertisementData.compactMap { value in
-      AdvertisementDataValue(key: value.key, value: value.value)
+  func centralManager(_ central: CBMCentralManager, willRestoreState dict: [String: Any]) {
+    let scanID = central.isScanning ? UUID() : nil
+    capture { inbox in
+      if let scanID { inbox.scanID = scanID }
+      return .restore(dict, scanID: scanID)
     }
   }
 
-  func centralManager(_ central: CBMCentralManager, didDiscover cbPeripheral: CBMPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
-    let adData = parseAdvertisementData(advertisementData)
-    let wrapper = PeripheralWrapper(peripheral: cbPeripheral)
-    Task {
-      await centralManager.centralManager(central, didDiscover: wrapper, advertisementData: adData, rssi: RSSI)
+  func centralManager(_ central: CBMCentralManager, didDiscover peripheral: CBMPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
+    capture { inbox in
+      guard let id = inbox.scanID, inbox.discoveries < 256 else { return nil }
+      inbox.discoveries += 1
+      return .discovery(peripheral, advertisementData, rssi, scanID: id)
     }
   }
 
-  func centralManager(_ central: CBMCentralManager, didConnect cbPeripheral: CBMPeripheral) {
-    Task {
-      await centralManager.centralManager(central, didConnect: cbPeripheral)
-    }
+  func centralManager(_ central: CBMCentralManager, didConnect peripheral: CBMPeripheral) {
+    capture { .connected(peripheral, sequence: $0.nextConnectionSequence()) }
   }
 
-  func centralManager(_ central: CBMCentralManager, didFailToConnect cbPeripheral: CBMPeripheral, error: Error?) {
-    Task {
-      await centralManager.centralManager(central, didFailToConnect: cbPeripheral, error: error)
-      await centralManager.delegate?.centralManager(central, didFailToConnect: cbPeripheral, error: error)
-    }
+  func centralManager(_ central: CBMCentralManager, didFailToConnect peripheral: CBMPeripheral, error: Error?) {
+    capture { .failed(peripheral, error, sequence: $0.nextConnectionSequence()) }
   }
 
-  func centralManager(_ central: CBMCentralManager, didDisconnectPeripheral cbPeripheral: CBMPeripheral, error: Error?) {
-    Task {
-      await centralManager.centralManager(central, didDisconnectPeripheral: cbPeripheral, error: error)
-      await centralManager.delegate?.centralManager(central, didDisconnectPeripheral: cbPeripheral, error: error)
-    }
-  }
-
-  func centralManager(_ central: CBMCentralManager, connectionEventDidOccur event: CBMConnectionEvent, for cbPeripheral: CBMPeripheral) {
-    Task {
-      await centralManager.centralManager(central, connectionEventDidOccur: event, for: cbPeripheral)
-      await centralManager.delegate?.centralManager(central, connectionEventDidOccur: event, for: cbPeripheral)
-    }
-  }
-
-  func centralManager(_ central: CBMCentralManager, didUpdateANCSAuthorizationFor cbPeripheral: CBMPeripheral) {
-    Task {
-      await centralManager.centralManager(central, didUpdateANCSAuthorizationFor: cbPeripheral)
-      await centralManager.delegate?.centralManager(central, didUpdateANCSAuthorizationFor: cbPeripheral)
-    }
+  func centralManager(_ central: CBMCentralManager, didDisconnectPeripheral peripheral: CBMPeripheral, error: Error?) {
+    capture { .disconnected(peripheral, timestamp: nil, isReconnecting: false, error: error, sequence: $0.nextConnectionSequence()) }
   }
 
   func centralManager(_ central: CBMCentralManager, didDisconnectPeripheral peripheral: CBMPeripheral, timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?) {
-    Task {
-      await centralManager.centralManager(central, didDisconnectPeripheral: peripheral, timestamp: timestamp, isReconnecting: isReconnecting, error: error)
-      await centralManager.delegate?.centralManager(central, didDisconnectPeripheral: peripheral, timestamp: timestamp, isReconnecting: isReconnecting, error: error)
-    }
+    capture { .disconnected(peripheral, timestamp: timestamp, isReconnecting: isReconnecting, error: error, sequence: $0.nextConnectionSequence()) }
+  }
+
+  func centralManager(_ central: CBMCentralManager, connectionEventDidOccur event: CBMConnectionEvent, for peripheral: CBMPeripheral) {
+    capture { _ in .connection(event, peripheral) }
+  }
+
+  func centralManager(_ central: CBMCentralManager, didUpdateANCSAuthorizationFor peripheral: CBMPeripheral) {
+    capture { _ in .authorization(peripheral) }
   }
 }

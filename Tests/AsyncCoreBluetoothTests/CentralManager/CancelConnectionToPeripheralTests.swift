@@ -4,253 +4,78 @@ import Testing
 
 @testable import AsyncCoreBluetooth
 
-@Suite(.serialized) struct CancelConnectionToPeripheralTests {
-  var centralManager: CentralManager!
-  var mockPeripheralSuccess: CBMPeripheralSpec!
-  var mockPeripheralFailure: CBMPeripheralSpec!
-  var mockPeripheralSuccessDelegate: MockPeripheral.Delegate!
-  var mockPeripheralFailureDelegate: MockPeripheral.Delegate!
+extension BluetoothTests {
+  @Suite struct CancelConnectionToPeripheralTests {
+    let fixture: ConnectionFixture
+    var manager: CentralManager { fixture.manager }
+    var device: Peripheral { fixture.device }
 
-  init() async throws {
-    mockPeripheralSuccessDelegate = MockPeripheral.Delegate(
-      peripheralDidReceiveConnectionRequestResult: .success(()))
-    mockPeripheralFailureDelegate = MockPeripheral.Delegate(
-      peripheralDidReceiveConnectionRequestResult: .failure(CBError(.connectionFailed)))
-    mockPeripheralSuccess = MockPeripheral.makeDevice(delegate: mockPeripheralSuccessDelegate)
-    mockPeripheralFailure = MockPeripheral.makeDevice(delegate: mockPeripheralFailureDelegate)
-    CBMCentralManagerMock.simulateInitialState(.poweredOff)
-    CBMCentralManagerMock.simulatePeripherals([mockPeripheralSuccess, mockPeripheralFailure])
-    CBMCentralManagerMock.simulateInitialState(.poweredOn)
-
-    centralManager = CentralManager(forceMock: true)
-
-    for await state in await centralManager.start() {
-      if state == .poweredOn {
-        break
-      }
-    }
-  }
-
-  func assertConnectionStateIsConnectionDisconnected(
-    _ connectionState: PeripheralConnectionState, error: CBError
-  ) {
-    if case let .disconnected(err) = connectionState {
-      #expect(err?.code == error.code)
-    } else {
-      Issue.record("Unexpected connection state \(connectionState)")
-    }
-  }
-
-  @Test("Device disconnecting changes connection state with error")
-  func testDeviceDisconnectingChangesConnectionStateWithError() async throws {
-
-    let devices = try await centralManager.scanForPeripheralsStream(withServices: [
-      MockPeripheral.UUIDs.Device.service
-    ])
-    guard
-      let device = await devices.first(where: {
-        await $0.identifier == mockPeripheralSuccess.identifier
-      })
-    else {
-      Issue.record("couldn't get device")
-      return
+    init() async throws {
+      fixture = try await ConnectionFixture()
     }
 
-    let connectionStates = await centralManager.connect(device)
-
-    for await connectionState in connectionStates.dropFirst() {
-      #expect(
-        connectionState == .connected,
-        "Expected connectionState to be connected, got \(connectionState)")
-      break
+    @Test("Device disconnecting changes connection state with error")
+    func testDeviceDisconnectingChangesConnectionStateWithError() async throws {
+      var states = await manager.connect(device).makeAsyncIterator()
+      #expect(await states.next() == .connecting)
+      try #require(await states.next() == .connected)
+      let error = CBError(.peripheralDisconnected)
+      await MainActor.run { [spec = fixture.success] in spec.simulateDisconnection(withError: error) }
+      #expect(await states.next() == .disconnected(error))
+      #expect(await device.connectionState.current == .disconnected(error))
     }
 
-    let disconnectError = CBError(.peripheralDisconnected)
-    mockPeripheralSuccess.simulateDisconnection(withError: disconnectError)
-
-    for await connectionState in connectionStates {
-      assertConnectionStateIsConnectionDisconnected(connectionState, error: disconnectError)
-
-      // Published connection state property
-      let deviceConnectionState = await device.connectionState.current
-      assertConnectionStateIsConnectionDisconnected(deviceConnectionState, error: disconnectError)
-      break
-    }
-  }
-
-  @Test("Cancel connection changes state to disconnecting and disconnected without error")
-  func testCancelConnectionChangesStateToDisconnectingAndDisconnectedWithoutError() async throws {
-
-    let devices = try await centralManager.scanForPeripheralsStream(withServices: [
-      MockPeripheral.UUIDs.Device.service
-    ])
-    guard
-      let device = await devices.first(where: {
-        await $0.identifier == mockPeripheralSuccess.identifier
-      })
-    else {
-      Issue.record("couldn't get device")
-      return
+    @Test("Cancel changes state to disconnecting and disconnected without error")
+    func testCancelConnectionChangesStateToDisconnectingAndDisconnectedWithoutError() async throws {
+      var states = await manager.connect(device).makeAsyncIterator()
+      #expect(await states.next() == .connecting)
+      try #require(await states.next() == .connected)
+      await manager.cancelPeripheralConnection(device)
+      #expect(await states.next() == .disconnecting)
+      #expect(await states.next() == .disconnected(nil))
+      #expect(await device.connectionState.current == .disconnected(nil))
     }
 
-    let connectionStates = await centralManager.connect(device)
-
-    for await connectionState in connectionStates.dropFirst() {
-      #expect(
-        connectionState == .connected,
-        "Expected connectionState to be connected, got \(connectionState)")
-      break
+    @Test("Cancel returns a stream of the actual disconnection sequence")
+    func testCancelConnectionReturnsAsyncStream() async throws {
+      try #require(await manager.connect(device).first { $0 == .connected } == .connected)
+      var states = await manager.cancelPeripheralConnection(device).makeAsyncIterator()
+      #expect(await states.next() == .disconnecting)
+      #expect(await states.next() == .disconnected(nil))
     }
 
-    await centralManager.cancelPeripheralConnection(device)
-
-    for await connectionState in connectionStates {
-      #expect(connectionState == .disconnecting)
-
-      // Published connection state property
-      let deviceConnectionState = await device.connectionState.current
-      #expect(deviceConnectionState == .disconnecting)
-      break
+    @Test("Cancel before connecting or during cancellation is idempotent")
+    func testCancelConnectReturnsStateStreamWhenCalledWhileDisconnected() async throws {
+      var states = await manager.cancelPeripheralConnection(device).makeAsyncIterator()
+      #expect(await states.next() == .disconnected(nil))
+      await manager.connect(device)
+      #expect(await states.next() == .connecting)
+      try #require(await states.next() == .connected)
+      await manager.cancelPeripheralConnection(device)
+      var duplicate = await manager.cancelPeripheralConnection(device).makeAsyncIterator()
+      #expect(await duplicate.next() == .disconnecting)
+      #expect(await states.next() == .disconnecting)
+      #expect(await states.next() == .disconnected(nil))
+      var final = await manager.cancelPeripheralConnection(device).makeAsyncIterator()
+      #expect(await final.next() == .disconnected(nil))
     }
 
-    for await connectionState in connectionStates {
-      #expect(connectionState == .disconnected(nil))
-
-      // Published connection state property
-      let deviceConnectionState = await device.connectionState.current
-      #expect(deviceConnectionState == .disconnected(nil))
-      break
-    }
-  }
-
-  @Test("Cancel connection returns async stream")
-  func testCancelConnectionReturnsAsyncStream() async throws {
-
-    let devices = try await centralManager.scanForPeripheralsStream(withServices: [
-      MockPeripheral.UUIDs.Device.service
-    ])
-    guard
-      let device = await devices.first(where: {
-        await $0.identifier == mockPeripheralSuccess.identifier
-      })
-    else {
-      Issue.record("couldn't get device")
-      return
+    @Test("Cancel after a connection failure keeps the failure visible")
+    func testCancelConnectReturnsStateStreamWhenCalledAfterFailure() async throws {
+      let error = CBMError(.connectionFailed)
+      var states = await manager.connect(fixture.rejecting).makeAsyncIterator()
+      #expect(await states.next() == .connecting)
+      try #require(await states.next() == .failedToConnect(error))
+      var cancelled = await manager.cancelPeripheralConnection(fixture.rejecting).makeAsyncIterator()
+      #expect(await cancelled.next() == .failedToConnect(error))
     }
 
-    for await connectionState in await centralManager.connect(device).dropFirst() {
-      #expect(
-        connectionState == .connected,
-        "Expected connectionState to be connected, got \(connectionState)")
-      break
-    }
-
-    let connectionStates = await centralManager.cancelPeripheralConnection(device)
-
-    for await connectionState in connectionStates {
-      #expect(connectionState == .disconnecting)
-
-      // Published connection state property
-      let deviceConnectionState = await device.connectionState.current
-      #expect(deviceConnectionState == .disconnecting)
-      break
-    }
-
-    for await connectionState in connectionStates {
-      #expect(connectionState == .disconnected(nil))
-
-      // Published connection state property
-      let deviceConnectionState = await device.connectionState.current
-      #expect(deviceConnectionState == .disconnected(nil))
-      break
-    }
-  }
-
-  @Test("Cancel connect returns state stream when called while disconnected")
-  func testCancelConnectReturnsStateStreamWhenCalledWhileDisconnected() async throws {
-
-    let devices = try await centralManager.scanForPeripheralsStream(withServices: [
-      MockPeripheral.UUIDs.Device.service
-    ])
-    guard
-      let device = await devices.first(where: {
-        await $0.identifier == mockPeripheralSuccess.identifier
-      })
-    else {
-      Issue.record("couldn't get device")
-      return
-    }
-
-    // Initially disconnected
-    let initialDisconnectStream = await centralManager.cancelPeripheralConnection(device)
-    for await connectionState in initialDisconnectStream {
-      #expect(connectionState == .disconnected(nil))
-      break
-    }
-
-    for await connectionState in await centralManager.connect(device).dropFirst() {
-      #expect(
-        connectionState == .connected,
-        "Expected connectionState to be connected, got \(connectionState)")
-      break
-    }
-
-    let connectionStates = await centralManager.cancelPeripheralConnection(device)
-
-    for await state in connectionStates {
-      #expect(state == .disconnecting)
-      
-      // Call cancel again while disconnecting - should return stream without throwing
-      let duplicateStream = await centralManager.cancelPeripheralConnection(device)
-      for await duplicateState in duplicateStream {
-        #expect(duplicateState == .disconnecting)
-        break
-      }
-      break
-    }
-
-    for await state in connectionStates {
-      #expect(state == .disconnected(nil))
-      
-      // Call cancel again while disconnected - should return stream without throwing
-      let finalStream = await centralManager.cancelPeripheralConnection(device)
-      for await finalState in finalStream {
-        #expect(finalState == .disconnected(nil))
-        break
-      }
-      break
-    }
-  }
-
-  @Test("Cancel connect returns state stream when called after failure")
-  func testCancelConnectReturnsStateStreamWhenCalledAfterFailure() async throws {
-     let devices = try await centralManager.scanForPeripheralsStream(withServices: [
-      MockPeripheral.UUIDs.Device.service
-    ])
-    guard
-      let device = await devices.first(where: {
-        await $0.identifier == mockPeripheralSuccess.identifier
-      })
-    else {
-      Issue.record("couldn't get device")
-      return
-    }
-
-    for await state in await centralManager.connect(device) {
-      if state == .connected {
-        break
-      }
-    }
-
-    // Verify that we get the appropriate disconnected state
-    for await connectionState in await centralManager.cancelPeripheralConnection(device).dropFirst() {
-      // The error might be either connection failed or already disconnected
-      if case .disconnected(let error) = connectionState {
-        #expect(error == nil)
-      } else {
-        Issue.record("Expected .disconnected state, got \(connectionState)")
-      }
-      break
+    @Test("Turning off Bluetooth resolves pending connections")
+    func pendingConnectionDuringPowerLoss() async throws {
+      var states = await manager.connect(fixture.unavailable).makeAsyncIterator()
+      #expect(await states.next() == .connecting)
+      await MainActor.run { CBMCentralManagerMock.simulatePowerOff() }
+      #expect(await states.next() == .disconnected(CBMError(.notConnected)))
     }
   }
 }

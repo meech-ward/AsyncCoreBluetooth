@@ -1,32 +1,14 @@
-import SwiftUI
 import AsyncCoreBluetooth
+import SwiftUI
 
-struct ContentView: View {
-  var centralManager = CentralManager()
+@MainActor
+struct SignalView: View {
+  let device: Peripheral
+
   var body: some View {
-    NavigationStack {
-      VStack {
-        switch centralManager.state.bleState {
-        case .unknown:
-          Text("Unkown")
-        case .resetting:
-          Text("Resetting")
-        case .unsupported:
-          Text("Unsupported")
-        case .unauthorized:
-          Text("Unauthorized")
-        case .poweredOff:
-          Text("Powered Off")
-        case .poweredOn:
-            Text("Powered On, ready to scan")
-        }
-      }
-      .padding()
-      .navigationTitle("App")
-    }
-    .task {
-      await centralManager.start()
-      // or startStream if you want the async stream returned from start
+    VStack {
+      Text(device.name.observable ?? device.identifier.uuidString)
+      Text(device.connectionState.observable.description)
     }
   }
 }

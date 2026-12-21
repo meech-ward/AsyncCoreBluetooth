@@ -1,50 +1,54 @@
-import Foundation
-import CoreBluetooth
 import AsyncCoreBluetooth
+import CoreBluetooth
 
+actor DeviceFinder {
+  private let central = CentralManager()
 
-actor MyAppsBLEManager {
-  let centralManager = CentralManager()
-  var peripheral: Peripheral?
+  private func waitForBluetooth() async throws -> Bool {
+    for await state in await central.start() {
+      try Task.checkCancellation()
+      if state == .poweredOn { return true }
+      if state == .unauthorized || state == .unsupported { return false }
+    }
+    try Task.checkCancellation()
+    return false
+  }
 
-  func start() async {
-    for await bleState in await centralManager.startStream() {
-      switch bleState {
-      case .unknown:
-        print("Unkown")
-      case .resetting:
-        print("Resetting")
-      case .unsupported:
-        print("Unsupported")
-      case .unauthorized:
-        print("Unauthorized")
-      case .poweredOff:
-        print("Powered Off")
-      case .poweredOn:
-        print("Powered On, ready to scan")
+  private func firstDevice() async throws -> Peripheral? {
+    guard try await waitForBluetooth() else { return nil }
+    let scan = try await central.scanForPeripheralsStream(
+      withServices: [CBUUID(string: "180F")]
+    )
+    let device = await scan.first(where: { _ in true })
+    await central.stopScan()
+    try Task.checkCancellation()
+    return device
+  }
+
+  func connectedBattery() async throws -> Peripheral? {
+    guard let device = try await firstDevice() else { return nil }
+    for await state in await central.connect(device) {
+      if Task.isCancelled { break }
+      switch state {
+      case .connecting:
+        continue
+      case .connected:
+        return device
+      case .failedToConnect(let error):
+        throw error
+      case .disconnected(let error):
+        if let error { throw error }
+        return nil
+      case .disconnecting:
+        return nil
       }
     }
+    await disconnect(device)
+    try Task.checkCancellation()
+    return nil
   }
 
-  func scanForPeripheral() async {
-    let heartRateServiceUUID = CBUUID(string: "180D")
-
-    do {
-        let peripherals = try await centralManager.scanForPeripherals(withServices: [heartRateServiceUUID])
-        let peripheral = peripherals[heartRateServiceUUID]
-        print("found peripheral \(peripheral)")
-    } catch {
-        // This only happens when ble state is not powered on or you're already scanning
-        print("error scanning for peripherals \(error)")
-    }
-  }
-
-  func connectToPeripheral() async {
-    guard let peripheral else {
-      return
-    }
-    for await connectionState in await centralManager.connect(self.peripheral) {
-      print(connectionState)
-    }
+  func disconnect(_ device: Peripheral) async {
+    await central.cancelPeripheralConnection(device)
   }
 }

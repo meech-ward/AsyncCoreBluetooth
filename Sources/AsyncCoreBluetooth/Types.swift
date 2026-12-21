@@ -2,31 +2,18 @@ import CoreBluetooth
 import CoreBluetoothMock
 
 extension CBMCentralManager: @retroactive @unchecked Sendable {}
-// extension CBMPeripheral: @retroactive @unchecked Sendable {}
 extension CBMCharacteristic: @retroactive @unchecked Sendable {}
 extension CBMService: @retroactive @unchecked Sendable {}
 extension CBMUUID: @retroactive @unchecked Sendable {}
 extension CBML2CAPChannel: @retroactive @unchecked Sendable {}
-extension CBMManagerState: @retroactive @unchecked Sendable {}
-class PeripheralWrapper: @unchecked Sendable {
-  var peripheral: CBMPeripheral
-  init(peripheral: CBMPeripheral) {
-    self.peripheral = peripheral
-  }
-}
 
 /// See CoreBluetoothMock.CBMManagerTypes
 
 public typealias PeripheralBLEState = CBMPeripheralState
 
-// public class Service: CBMService, Identifiable, Sendable {
-//   public let identifier: UUID
-// }
-public typealias Descriptor = CBMDescriptor
-
 public enum AsyncCoreBluetoothError: Error {
   case taskCancelled
-  case unexpectedNilData // should never happen
+  case unexpectedNilData  // should never happen
 }
 
 public enum CentralManagerError: Error {
@@ -40,6 +27,8 @@ public enum PeripheralConnectionError: String, Error {
   case disconnectedWhileWorking
 }
 
+public typealias Descriptor = CBMDescriptor
+
 public enum ServiceError: Error {
   case unableToFindServices
 }
@@ -47,7 +36,7 @@ public enum ServiceError: Error {
 public enum CharacteristicError: LocalizedError {
   case unableToFindCharacteristics
   case unableToFindCharacteristicService
-  
+
   public var errorDescription: String? {
     switch self {
     case .unableToFindCharacteristics:

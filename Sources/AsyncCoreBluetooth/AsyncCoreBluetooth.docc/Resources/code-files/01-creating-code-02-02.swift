@@ -1,28 +1,25 @@
-import SwiftUI
 import AsyncCoreBluetooth
+import SwiftUI
 
-struct ScanningPeripherals: View {
-  let heartRateServiceUUID = UUID(string: "180D")
-  var centralManager: CentralManager
-  @MainActor @State private var peripherals: Set<Peripheral> = []
+@MainActor
+struct SignalView: View {
+  let device: Peripheral
+  @State private var message: String?
 
   var body: some View {
     VStack {
-      List(Array(peripherals), id: \.identifier) { peripheral in
-        Section {
-          ScannedPeripheralRow(centralManager: centralManager, peripheral: peripheral)
-        }
-      }
+      Text(device.name.observable ?? device.identifier.uuidString)
+      Text(device.connectionState.observable.description)
+      if let rssi = device.rssi.observable { Text("\(rssi) dBm") }
+      if let message { Text(message) }
     }
-    .task {
+    .task(id: ObjectIdentifier(device)) {
+      message = nil
       do {
-        for await peripheral in try await centralManager.scanForPeripherals(withServices: [heartRateServiceUUID]) {
-          peripherals.insert(peripheral)
-          // break out of the loop or terminate the continuation to stop the scan
-        }
+        _ = try await device.readRSSI()
       } catch {
-        // This only happens when ble state is not powered on or you're already scanning
-        print("error scanning for peripherals \(error)")
+        guard !Task.isCancelled else { return }
+        message = error.localizedDescription
       }
     }
   }

@@ -1,353 +1,265 @@
-@preconcurrency import CoreBluetooth
-@preconcurrency import CoreBluetoothMock
-import DequeModule
+import CoreBluetooth
+import CoreBluetoothMock
 import Foundation
+import os
 
-// CBMPeripheralDelegate
-extension Peripheral {
-  // MARK: - Peripheral Events not yet implemented
+/// Forward the live descriptor on the same serial executor as the native callback.
+private struct DescriptorHandle: @unchecked Sendable {
+  let descriptor: CBMDescriptor
+}
 
-  // but can still be accessed via the delegate
+struct DiscoveredCharacteristic: Sendable {
+  let characteristic: CBMCharacteristic
+  let isNotifying: Bool
 
-  func peripheralDidUpdateName(_ cbPeripheral: CBMPeripheral) {
-    print("peripheralDidUpdateName \(cbPeripheral)")
-    delegate?.peripheralDidUpdateName(cbPeripheral)
-  }
-
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didModifyServices invalidatedServices: [CBMService]
-  ) {
-    print("peripheral \(cbPeripheral) didModifyServices \(invalidatedServices)")
-    delegate?.peripheral(cbPeripheral, didModifyServices: invalidatedServices)
-  }
-
-  func peripheral(_ cbPeripheral: CBMPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
-    print("peripheral \(cbPeripheral) didReadRSSI \(RSSI) error \(String(describing: error))")
-    delegate?.peripheral(cbPeripheral, didReadRSSI: RSSI, error: error)
-    self._rssi.update(RSSI.intValue)
-    guard let continuation = readRSSIContinuations.popFirst() else {
-      return
-    }
-    continuation.resume(with: Result.success(RSSI.intValue))
-  }
-
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didDiscoverIncludedServicesFor service: CBMService,
-    error: Error?
-  ) {
-    print(
-      "peripheral \(cbPeripheral) didDiscoverIncludedServicesFor \(service) error \(String(describing: error))"
-    )
-    delegate?.peripheral(cbPeripheral, didDiscoverIncludedServicesFor: service, error: error)
-  }
-
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didDiscoverDescriptorsFor characteristic: CBMCharacteristic,
-    error: Error?
-  ) {
-    print(
-      "peripheral \(cbPeripheral) didDiscoverDescriptorsFor \(characteristic) error \(String(describing: error))"
-    )
-  }
-
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didUpdateValueFor descriptor: CBMDescriptor,
-    error: Error?
-  ) {
-    print(
-      "peripheral \(cbPeripheral) didUpdateValueFor \(descriptor) error \(String(describing: error))"
-    )
-  }
-
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didWriteValueFor descriptor: CBMDescriptor,
-    error: Error?
-  ) {
-    print(
-      "peripheral \(cbPeripheral) didWriteValueFor \(descriptor) error \(String(describing: error))"
-    )
-    delegate?.peripheral(cbPeripheral, didWriteValueFor: descriptor, error: error)
-  }
-
-  func peripheralIsReady(toSendWriteWithoutResponse cbPeripheral: CBMPeripheral) {
-    delegate?.peripheralIsReady(toSendWriteWithoutResponse: cbPeripheral)
-  }
-
-  func peripheral(_ cbPeripheral: CBMPeripheral, didOpen channel: CBML2CAPChannel?, error: Error?) {
-    delegate?.peripheral(cbPeripheral, didOpen: channel, error: error)
-  }
-
-  // MARK: - Peripheral Events
-
-  // TODO: this needs to be tested more
-  // like if you call mulltiple discover services
-  // and then discover characteristics
-  // will the characteristics be added to the correct service
-  func peripheral(_ cbPeripheral: CBMPeripheral, didDiscoverServices error: Error?) async {
-    delegate?.peripheral(cbPeripheral, didDiscoverServices: error)
-    let continuation = discoverServicesContinuations.popFirst()
-    if let error {
-      continuation?.resume(throwing: error)
-      return
-    }
-    guard let cbServices = cbPeripheral.services else {
-      continuation?.resume(throwing: ServiceError.unableToFindServices)
-      return
-    }
-    var services = await self.services.current ?? [Service]()
-    var servicesMap: [CBUUID: Service] = [:]
-    for cbService in cbServices {
-      // this is new needs to be tested
-      if let service = services.first(where: { $0.uuid == cbService.uuid }) {
-        servicesMap[cbService.uuid] = service
-        continue
-      }
-      let service = await Service(service: cbService, peripheral: self)
-      services.append(service)
-      // only new ones to th request, the requested services
-      servicesMap[cbService.uuid] = service
-    }
-
-    self._services.update(services)
-    continuation?.resume(with: Result.success(servicesMap))
-  }
-
-  func peripheral(_ cbPeripheral: CBMPeripheral, didDiscoverCharacteristicsFor cbmService: CBMService, error: Error?) async {
-    delegate?.peripheral(cbPeripheral, didDiscoverCharacteristicsFor: cbmService, error: error)
-    let continuation = discoverCharacteristicsContinuations[cbmService.uuid]?.popFirst()
-    if let error {
-      continuation?.resume(throwing: error)
-      return
-    }
-
-    guard let cbCharacteristics = cbmService.characteristics else {
-      continuation?.resume(throwing: CharacteristicError.unableToFindCharacteristics)
-      return
-    }
-
-    guard let service = await services.current?.first(where: { $0.uuid == cbmService.uuid }) else {
-      print("found characteristics for unknown service \(cbmService.uuid)")
-      continuation?.resume(throwing: CharacteristicError.unableToFindCharacteristicService)
-      return
-    }
-
-    var characteristics = [Characteristic]()
-    var characteristicsMap: [CBUUID: Characteristic] = [:]
-    for cbCharacteristic in cbCharacteristics {
-      let characteristic = await Characteristic(characteristic: cbCharacteristic, service: service)
-      characteristics.append(characteristic)
-      characteristicsMap[cbCharacteristic.uuid] = characteristic
-    }
-
-    await service.setCharacteristics(characteristics)
-
-    continuation?.resume(with: Result.success(characteristicsMap))
-  }
-
-  func peripheral(_ cbPeripheral: CBMPeripheral, didUpdateValueFor cbCharacteristic: CBMCharacteristic, error cbError: Error?) async {
-    delegate?.peripheral(cbPeripheral, didUpdateValueFor: cbCharacteristic, error: cbError)
-
-    let continuation = readCharacteristicValueContinuations[cbCharacteristic.uuid]?.popFirst()
-    let service = await services.current?.first(where: { $0.uuid == cbCharacteristic.service?.uuid })
-    let characteristic = await service?.characteristics.current?.first(where: {
-      $0.uuid == cbCharacteristic.uuid
-    })
-
-    let result: Result<Data, Error> =
-      if let cbError {
-        Result.failure(cbError)
-      }
-      else if let value = cbCharacteristic.value {
-        Result.success(value)
-      }
-      else {
-        Result.failure(AsyncCoreBluetoothError.unexpectedNilData)
-      }
-    await characteristic?.update(result: result)
-
-    continuation?.resume(with: result)
-  }
-
-  func peripheral(_ cbPeripheral: CBMPeripheral, didWriteValueFor characteristic: CBMCharacteristic, error: Error?) {
-    delegate?.peripheral(cbPeripheral, didWriteValueFor: characteristic, error: error)
-
-    let continuation = writeCharacteristicWithResponseContinuations.popFirst()
-    if let error {
-      continuation?.resume(throwing: error)
-    }
-    else {
-      continuation?.resume()
-    }
-  }
-
-  func peripheral(_ cbPeripheral: CBMPeripheral, didUpdateNotificationStateFor cbCharacteristic: CBMCharacteristic, error: Error?) async {
-    delegate?.peripheral(cbPeripheral, didUpdateValueFor: cbCharacteristic, error: error)
-    let continuation = notifyCharacteristicValueContinuations[cbCharacteristic.uuid]?.popFirst()
-    guard
-      let service = await services.current?.first(where: { $0.uuid == cbCharacteristic.service?.uuid }),
-      let characteristic = await service.characteristics.current?.first(where: {
-        $0.uuid == cbCharacteristic.uuid
-      })
-    else {
-      continuation?.resume(throwing: CharacteristicError.unableToFindCharacteristicService)
-      return
-    }
-
-    // change the is notifying value on characteristic
-    await characteristic.update(isNotifying: cbCharacteristic.isNotifying)
-    // make sure to add a way to listen for new notifivation values
-
-    if let error {
-      continuation?.resume(throwing: error)
-      return
-    }
-    continuation?.resume(with: Result.success(cbCharacteristic.isNotifying))
+  init(_ characteristic: CBMCharacteristic) {
+    self.characteristic = characteristic
+    // Nordic captures this per native instance. The two discovery arrays
+    // can differ in order, even for characteristics with the same UUID.
+    isNotifying = characteristic.isNotifying
   }
 }
 
-class PeripheralDelegate: NSObject, CBMPeripheralDelegate, @unchecked Sendable {
-  let peripheral: Peripheral
-  init(peripheral: Peripheral) {
-    self.peripheral = peripheral
+private enum PeripheralEvent: Sendable {
+  case name(String?)
+  case invalidated([CBMService])
+  case rssi(Int, Error?)
+  case services([CBMService]?, Error?)
+  case includedServices(CBMService, Error?)
+  case characteristics(CBMService, [DiscoveredCharacteristic]?, Error?)
+  case value(CBMCharacteristic, Data?, Error?)
+  case write(CBMCharacteristic, Error?)
+  case notificationState(CBMCharacteristic, Bool, Error?)
+  case descriptors(CBMCharacteristic, Error?)
+  case descriptorValue(DescriptorHandle, Error?)
+  case descriptorWrite(DescriptorHandle, Error?)
+  case ready
+  case opened(CBML2CAPChannel?, Error?)
+}
+
+/// Each connection has its own delegate and one ordered consumer. Backlogged
+/// callbacks retain their original session even if the same peripheral reconnects.
+final class PeripheralDelegate: NSObject, CBMPeripheralDelegate {
+  fileprivate struct Buffer: Sendable {
+    var events: [PeripheralEvent] = []
+    var sequence: UInt64 = 0
+    var stopped = false
+    var overflowed = false
   }
 
-  func peripheralDidUpdateName(_ cbPeripheral: CBMPeripheral) {
-    Task {
-      await peripheral.peripheralDidUpdateName(cbPeripheral)
+  let session = UUID()
+  private let source: ObjectIdentifier
+  private let buffer = OSAllocatedUnfairLock(initialState: Buffer())
+  // Only the wake-up signal may coalesce. The buffer keeps every accepted
+  // callback, including consecutive equal values, in delegate order.
+  private let wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+  private var consumer: Task<Void, Never>?
+
+  var sequence: UInt64 { buffer.withLock { $0.sequence } }
+  var isAccepting: Bool { buffer.withLock { !$0.stopped } }
+
+  init(for peripheral: CBMPeripheral) {
+    source = ObjectIdentifier(peripheral)
+  }
+
+  func start(on peripheral: Peripheral) {
+    consumer = Task { [weak peripheral, stream = wake.stream, session] in
+      for await _ in stream {
+        guard let peripheral, !Task.isCancelled else { return }
+        await peripheral.drainCallbacks(session: session)
+      }
     }
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didModifyServices invalidatedServices: [CBMService]
-  ) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didModifyServices: invalidatedServices)
+  deinit {
+    consumer?.cancel()
+    wake.continuation.finish()
+  }
+
+  fileprivate func takePending(stopping: Bool) -> Buffer {
+    buffer.withLock { buffer in
+      if stopping { buffer.stopped = true }
+      defer { buffer.events = [] }
+      return buffer
     }
   }
 
-  func peripheral(_ cbPeripheral: CBMPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didReadRSSI: RSSI, error: error)
+  private func capture(_ peripheral: CBMPeripheral, _ event: PeripheralEvent) {
+    guard ObjectIdentifier(peripheral) == source else { return }
+    let shouldWake = buffer.withLock { buffer in
+      guard !buffer.stopped else { return false }
+      guard buffer.events.count < 4096 else {
+        // Losing an acknowledgement could complete the wrong operation.
+        // Drain the accepted prefix and retire this session.
+        buffer.stopped = true
+        buffer.overflowed = true
+        return true
+      }
+      buffer.events.append(event)
+      buffer.sequence += 1
+      return buffer.events.count == 1
     }
+    if shouldWake { wake.continuation.yield() }
   }
 
-  func peripheral(_ cbPeripheral: CBMPeripheral, didDiscoverServices error: Error?) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didDiscoverServices: error)
-    }
+  func peripheralDidUpdateName(_ peripheral: CBMPeripheral) {
+    capture(peripheral, .name(peripheral.name))
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didDiscoverIncludedServicesFor service: CBMService,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(
-        cbPeripheral,
-        didDiscoverIncludedServicesFor: service,
-        error: error
-      )
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didModifyServices invalidatedServices: [CBMService]) {
+    capture(peripheral, .invalidated(invalidatedServices))
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didDiscoverCharacteristicsFor service: CBMService,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(
-        cbPeripheral,
-        didDiscoverCharacteristicsFor: service,
-        error: error
-      )
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didReadRSSI rssi: NSNumber, error: Error?) {
+    capture(peripheral, .rssi(rssi.intValue, error))
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didUpdateValueFor characteristic: CBMCharacteristic,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didUpdateValueFor: characteristic, error: error)
-    }
+  // Nordic 1.1.2 leaves the array nil for an empty discovery. Distinguish a
+  // successful mock callback from a failed or missing native discovery.
+  private func discovered<T>(_ items: [T]?, on peripheral: CBMPeripheral, error: Error?) -> [T]? {
+    guard peripheral is CBMPeripheralMock, error == nil else { return items }
+    return items ?? []
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didWriteValueFor characteristic: CBMCharacteristic,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didWriteValueFor: characteristic, error: error)
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didDiscoverServices error: Error?) {
+    capture(peripheral, .services(discovered(peripheral.services, on: peripheral, error: error), error))
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didUpdateNotificationStateFor characteristic: CBMCharacteristic,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(
-        cbPeripheral,
-        didUpdateNotificationStateFor: characteristic,
-        error: error
-      )
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didDiscoverIncludedServicesFor service: CBMService, error: Error?) {
+    capture(peripheral, .includedServices(service, error))
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didDiscoverDescriptorsFor characteristic: CBMCharacteristic,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(
-        cbPeripheral,
-        didDiscoverDescriptorsFor: characteristic,
-        error: error
-      )
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didDiscoverCharacteristicsFor service: CBMService, error: Error?) {
+    let values = discovered(service.characteristics, on: peripheral, error: error)?.map(DiscoveredCharacteristic.init)
+    capture(peripheral, .characteristics(service, values, error))
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didUpdateValueFor descriptor: CBMDescriptor,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didUpdateValueFor: descriptor, error: error)
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didUpdateValueFor characteristic: CBMCharacteristic, error: Error?) {
+    capture(peripheral, .value(characteristic, characteristic.value, error))
   }
 
-  func peripheral(
-    _ cbPeripheral: CBMPeripheral,
-    didWriteValueFor descriptor: CBMDescriptor,
-    error: Error?
-  ) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didWriteValueFor: descriptor, error: error)
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didWriteValueFor characteristic: CBMCharacteristic, error: Error?) {
+    capture(peripheral, .write(characteristic, error))
   }
 
-  func peripheralIsReadyToSendWriteWithoutResponse(_ cbPeripheral: CBMPeripheral) {
-    Task {
-      await peripheral.peripheralIsReady(toSendWriteWithoutResponse: cbPeripheral)
-    }
+  func peripheral(_ peripheral: CBMPeripheral, didUpdateNotificationStateFor characteristic: CBMCharacteristic, error: Error?) {
+    capture(peripheral, .notificationState(characteristic, characteristic.isNotifying, error))
   }
 
-  func peripheral(_ cbPeripheral: CBMPeripheral, didOpen channel: CBML2CAPChannel?, error: Error?) {
-    Task {
-      await peripheral.peripheral(cbPeripheral, didOpen: channel, error: error)
+  func peripheral(_ peripheral: CBMPeripheral, didDiscoverDescriptorsFor characteristic: CBMCharacteristic, error: Error?) {
+    capture(peripheral, .descriptors(characteristic, error))
+  }
+
+  func peripheral(_ peripheral: CBMPeripheral, didUpdateValueFor descriptor: CBMDescriptor, error: Error?) {
+    capture(peripheral, .descriptorValue(DescriptorHandle(descriptor: descriptor), error))
+  }
+
+  func peripheral(_ peripheral: CBMPeripheral, didWriteValueFor descriptor: CBMDescriptor, error: Error?) {
+    capture(peripheral, .descriptorWrite(DescriptorHandle(descriptor: descriptor), error))
+  }
+
+  func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBMPeripheral) {
+    capture(peripheral, .ready)
+  }
+
+  func peripheral(_ peripheral: CBMPeripheral, didOpen channel: CBML2CAPChannel?, error: Error?) {
+    capture(peripheral, .opened(channel, error))
+  }
+}
+
+extension Peripheral {
+  /// Called only on the peripheral executor, including at the disconnect
+  /// boundary. A central callback cannot overtake events already captured.
+  func flushCallbacks(stopping: Bool = false) {
+    guard let session = peripheralDelegate?.session else { return }
+    drainCallbacks(session: session, stopping: stopping)
+  }
+
+  fileprivate func drainCallbacks(session: UUID, stopping: Bool = false) {
+    guard let adapter = peripheralDelegate, adapter.session == session else { return }
+    let pending = adapter.takePending(stopping: stopping)
+    for event in pending.events {
+      callbackSequence += 1
+      receive(event)
+    }
+    let starts = deferredStarts
+    deferredStarts.removeAll(keepingCapacity: true)
+    if pending.overflowed { callbackOverflow(session: session) }
+    guard !pending.stopped else { return }
+    for start in starts { start() }
+    if !pendingWrites.isEmpty { drainWrites() }
+  }
+
+  private func receive(_ event: PeripheralEvent) {
+    switch event {
+    case .name(let name):
+      _name.update(name)
+      delegate?.peripheralDidUpdateName(cbPeripheral)
+    case .invalidated(let invalidated):
+      invalidateServices(invalidated, error: PeripheralOperationError.invalidated)
+      delegate?.peripheral(cbPeripheral, didModifyServices: invalidated)
+    case .rssi(let value, let error):
+      if let error {
+        complete(rssiReads, for: self, with: .failure(error))
+      }
+      else {
+        _rssi.update(value)
+        complete(rssiReads, for: self, with: .success(value))
+      }
+      delegate?.peripheral(cbPeripheral, didReadRSSI: NSNumber(value: value), error: error)
+    case .services(let services, let error):
+      discoveredServices(services, error: error)
+      delegate?.peripheral(cbPeripheral, didDiscoverServices: error)
+    case .includedServices(let service, let error):
+      delegate?.peripheral(cbPeripheral, didDiscoverIncludedServicesFor: service, error: error)
+    case .characteristics(let service, let characteristics, let error):
+      discoveredCharacteristics(characteristics, for: service, error: error)
+      delegate?.peripheral(cbPeripheral, didDiscoverCharacteristicsFor: service, error: error)
+    case .value(let raw, let value, let error):
+      if let characteristic = registered(raw) {
+        let result: Result<Data, Error>
+        if let error {
+          result = .failure(error)
+        }
+        else if let value {
+          result = .success(value)
+        }
+        else {
+          result = .failure(AsyncCoreBluetoothError.unexpectedNilData)
+        }
+        characteristic.update(result: result)
+        complete(reads, for: characteristic.characteristic, with: result)
+      }
+      delegate?.peripheral(cbPeripheral, didUpdateValueFor: raw, error: error)
+    case .write(let raw, let error):
+      if let characteristic = registered(raw) {
+        characteristic.update(writeError: error)
+        complete(writes, for: characteristic.characteristic, with: error.map(Result.failure) ?? .success(()))
+      }
+      delegate?.peripheral(cbPeripheral, didWriteValueFor: raw, error: error)
+    case .notificationState(let raw, let enabled, let error):
+      if let characteristic = registered(raw) {
+        characteristic.update(isNotifying: enabled, error: error)
+        // Subscription changes made through a raw delegate can also arrive
+        // during a read. No later value can identify which operation sent it.
+        if enabled && reads.hasPending(for: characteristic.characteristic) {
+          let key = ObjectIdentifier(characteristic.characteristic)
+          ambiguousReads.insert(key)
+          reads.fail(for: key, error: PeripheralOperationError.readWhileNotifying)
+        }
+        complete(notificationChanges, for: characteristic.characteristic, with: error.map(Result.failure) ?? .success(enabled))
+      }
+      delegate?.peripheral(cbPeripheral, didUpdateNotificationStateFor: raw, error: error)
+    case .descriptors(let characteristic, let error):
+      delegate?.peripheral(cbPeripheral, didDiscoverDescriptorsFor: characteristic, error: error)
+    case .descriptorValue(let handle, let error):
+      delegate?.peripheral(cbPeripheral, didUpdateValueFor: handle.descriptor, error: error)
+    case .descriptorWrite(let handle, let error):
+      delegate?.peripheral(cbPeripheral, didWriteValueFor: handle.descriptor, error: error)
+    case .ready:
+      delegate?.peripheralIsReady(toSendWriteWithoutResponse: cbPeripheral)
+    case .opened(let channel, let error):
+      delegate?.peripheral(cbPeripheral, didOpen: channel, error: error)
     }
   }
 }

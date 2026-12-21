@@ -12,3 +12,5 @@ DerivedData/
 **/.docc-build/
 AsyncCoreBluetooth.doccarchive
 swift-docs
+/.swiftpm/
+/Package.resolved

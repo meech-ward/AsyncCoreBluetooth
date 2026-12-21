@@ -1,251 +1,106 @@
-# SwiftUI Integration
+# Showing Bluetooth state in SwiftUI
 
-Best practices for integrating AsyncCoreBluetooth with SwiftUI.
+Display available devices and follow updates on the main actor.
 
 ## Overview
 
-AsyncCoreBluetooth is designed to work seamlessly with SwiftUI. This guide covers best practices and patterns for integrating Bluetooth functionality into your SwiftUI apps.
+### Give the scan a lifetime
 
-### Observable Properties
-
-The `AsyncObservable` type provides `.observable` properties that can be used directly in SwiftUI views:
+Keep the manager in a stable owner. This screen owns a manager and scans
+while it is visible. It displays the unique devices in discovery order.
+A parent that owns an ongoing connection should keep the manager and pass
+it to its child views instead.
 
 ```swift
-struct BLEStateView: View {
-    let centralManager = CentralManager()
-    
-    var body: some View {
-        Group {
-            switch centralManager.bleState.observable {
-            case .poweredOn:
-                ScanView(centralManager: centralManager)
-            case .poweredOff:
-                Text("Please turn on Bluetooth")
-            case .unauthorized:
-                Text("Please authorize Bluetooth in Settings")
-            case .unsupported:
-                Text("Bluetooth is not supported on this device")
-            default:
-                Text("Preparing Bluetooth...")
-            }
-        }
-        .task {
-            await centralManager.start()
-        }
+import AsyncCoreBluetooth
+import CoreBluetooth
+import SwiftUI
+
+@MainActor
+struct BatteryBrowser: View {
+  @State private var central = CentralManager()
+  @State private var message: String?
+  @State private var scanning = false
+
+  var body: some View {
+    VStack {
+      if scanning {
+        ProgressView("Looking for battery devices")
+      }
+      if let message { Text(message) }
+      List(central.peripheralsScanned.observable) { device in
+        DeviceName(device: device)
+      }
     }
-}
-```
-
-### Task Management
-
-Use SwiftUI's `.task` modifier to run async operations when a view appears and automatically cancel them when the view disappears:
-
-```swift
-struct ScanView: View {
-    let centralManager: CentralManager
-    @State private var peripherals: [Peripheral] = []
-    
-    var body: some View {
-        List {
-            ForEach(centralManager.peripheralsScanned.observable, id: \.identifier) { peripheral in
-                PeripheralRow(peripheral: peripheral, centralManager: centralManager)
-            }
+    .task {
+      message = nil
+      for await state in await central.start() {
+        guard !Task.isCancelled else { return }
+        guard state == .poweredOn else {
+          message = "Bluetooth is unavailable"
+          continue
         }
-        .task {
-            try? await centralManager.scanForPeripherals(withServices: nil)
-        }
-        .onDisappear {
-            Task {
-                await centralManager.stopScan()
-            }
-        }
-    }
-}
-```
-
-### Connection Management
-
-Manage peripheral connections with task scopes:
-
-```swift
-struct PeripheralView: View {
-    let peripheral: Peripheral
-    let centralManager: CentralManager
-    
-    var body: some View {
-        Group {
-            switch peripheral.connectionState.observable {
-            case .connected:
-                ServicesView(peripheral: peripheral)
-            case .connecting:
-                ProgressView("Connecting...")
-            case .disconnected:
-                Text("Disconnected")
-                    .task {
-                        try? await centralManager.connect(peripheral)
-                    }
-            case .failedToConnect(let error):
-                Text("Connection failed: \(error.localizedDescription)")
-                    .foregroundColor(.red)
-            case .disconnecting:
-                ProgressView("Disconnecting...")
-            }
-        }
-        .onDisappear {
-            if case .connected = peripheral.connectionState.current {
-                Task {
-                    try? await centralManager.cancelPeripheralConnection(peripheral)
-                }
-            }
-        }
-    }
-}
-```
-
-### Building a BLE Service Manager
-
-For more complex apps, consider creating a service manager to handle BLE operations:
-
-```swift
-@Observable
-class HeartRateManager {
-    private let centralManager = CentralManager()
-    private var heartRatePeripheral: Peripheral?
-    private var heartRateCharacteristic: Characteristic?
-    
-    var isScanning = false
-    var connectionState: Peripheral.ConnectionState = .disconnected(nil)
-    var heartRate: Int?
-    
-    func startScanning() async {
+        message = nil
         do {
-            // Wait for Bluetooth to be ready
-            await centralManager.start().first(where: { $0 == .poweredOn })
-            
-            // Scan for heart rate service
-            isScanning = true
-            let heartRateServiceUUID = CBUUID(string: "180D")
-            for await peripheral in try await centralManager.scanForPeripheralsStream(withServices: [heartRateServiceUUID]) {
-                // Stop on first peripheral found
-                heartRatePeripheral = peripheral
-                await centralManager.stopScan()
-                isScanning = false
-                
-                // Connect to peripheral
-                try await connectToPeripheral()
-                break
-            }
+          let scan = try await central.scanForPeripheralsStream(
+            withServices: [CBUUID(string: "180F")]
+          )
+          scanning = true
+          defer { scanning = false }
+          for await _ in scan {
+            guard !Task.isCancelled else { return }
+          }
+        } catch is CancellationError {
+          return
         } catch {
-            print("Error scanning: \(error)")
-            isScanning = false
+          message = error.localizedDescription
+          return
         }
+      }
     }
-    
-    private func connectToPeripheral() async throws {
-        guard let peripheral = heartRatePeripheral else { return }
-        
-        // Observe connection state changes
-        Task {
-            for await state in peripheral.connectionState.stream {
-                connectionState = state
-                if case .disconnected = state {
-                    heartRate = nil
-                }
-            }
-        }
-        
-        // Connect to peripheral
-        try await centralManager.connect(peripheral)
-        
-        // Discover services and characteristics
-        let heartRateService = try await peripheral.discoverService(CBUUID(string: "180D"))
-        let heartRateCharacteristic = try await peripheral.discoverCharacteristic(
-            CBUUID(string: "2A37"), 
-            for: heartRateService
-        )
-        
-        self.heartRateCharacteristic = heartRateCharacteristic
-        
-        // Enable notifications
-        try await peripheral.setNotifyValue(true, for: heartRateCharacteristic)
-        
-        // Monitor heart rate values
-        Task {
-            for await value in heartRateCharacteristic.value.stream {
-                guard let data = value, !data.isEmpty else { continue }
-                
-                // Parse heart rate data per BLE specification
-                let firstByte = data[0]
-                let isUint16Format = (firstByte & 0x01) == 0x01
-                
-                if isUint16Format && data.count >= 3 {
-                    // Heart rate is in 16-bit format
-                    heartRate = Int(data[1]) + (Int(data[2]) << 8)
-                } else if data.count >= 2 {
-                    // Heart rate is in 8-bit format
-                    heartRate = Int(data[1])
-                }
-            }
-        }
-    }
-    
-    func disconnect() async {
-        if let peripheral = heartRatePeripheral, case .connected = peripheral.connectionState.current {
-            try? await centralManager.cancelPeripheralConnection(peripheral)
-        }
-    }
+  }
+}
+
+@MainActor
+private struct DeviceName: View {
+  let device: Peripheral
+  var body: some View {
+    Text(device.name.observable ?? device.identifier.uuidString)
+  }
 }
 ```
 
-Then use this manager in your SwiftUI views:
+The scan stream keeps the scan alive. SwiftUI cancels the task when the view
+disappears. Cancellation while waiting for a discovery ends the streaming scan.
+When implementing a Stop button, call ``CentralManager/stopScan()`` explicitly.
+
+### Show a reading
+
+Pass the discovered characteristic to the view. Read its latest value directly
+in `body`. SwiftUI tracks each property it reads.
 
 ```swift
-struct HeartRateView: View {
-    @State private var manager = HeartRateManager()
-    
-    var body: some View {
-        VStack {
-            if let heartRate = manager.heartRate {
-                Text("❤️ \(heartRate) BPM")
-                    .font(.largeTitle)
-            } else {
-                switch manager.connectionState {
-                case .connected:
-                    Text("Waiting for heart rate data...")
-                case .connecting:
-                    ProgressView("Connecting...")
-                case .disconnected:
-                    Button("Start Heart Rate Monitor") {
-                        Task {
-                            await manager.startScanning()
-                        }
-                    }
-                case .failedToConnect(let error):
-                    Text("Connection failed: \(error.localizedDescription)")
-                        .foregroundColor(.red)
-                case .disconnecting:
-                    ProgressView("Disconnecting...")
-                }
-            }
-        }
-        .padding()
-        .onDisappear {
-            Task {
-                await manager.disconnect()
-            }
-        }
+import AsyncCoreBluetooth
+import SwiftUI
+
+@MainActor
+struct BatteryReading: View {
+  let level: Characteristic
+
+  var body: some View {
+    VStack {
+      if let value = level.value.observable?.first {
+        Text("Battery \(value)%")
+      } else {
+        Text("Waiting for a reading")
+      }
+      if let error = level.error.observable {
+        Text(error.localizedDescription)
+      }
     }
+  }
 }
 ```
 
-## Topics
-
-### Related Articles
-
-- <doc:GettingStarted>
-
-### Related Types
-
-- ``CentralManager``
-- ``Peripheral``
-- ``Characteristic``
+After reconnecting, pass the new characteristic. See <doc:AsyncObservable>
+for following updates in a task.

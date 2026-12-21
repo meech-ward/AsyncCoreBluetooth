@@ -1,6 +1,7 @@
 import CoreBluetooth
 import CoreBluetoothMock
 import Foundation
+import os
 
 class MockPeripheral: @unchecked Sendable {
   enum UUIDs: Sendable {
@@ -14,16 +15,29 @@ class MockPeripheral: @unchecked Sendable {
   }
 
   static let deviceCharacteristic = CBMCharacteristicMock(
-    type: UUIDs.Device.characteristic, properties: [.read, .write, .notify, .indicate],
-    descriptors: CBMDescriptorMock(type: UUIDs.Device.descriptor))
-    
+    type: UUIDs.Device.characteristic,
+    properties: [.read, .write, .writeWithoutResponse, .notify, .indicate],
+    descriptors: CBMDescriptorMock(type: UUIDs.Device.descriptor)
+  )
 
   static let deviceService = CBMServiceMock(
-    type: UUIDs.Device.service, primary: true, characteristics: [deviceCharacteristic])
+    type: UUIDs.Device.service,
+    primary: true,
+    characteristics: [deviceCharacteristic]
+  )
 
   class Delegate: CBMPeripheralSpecDelegate {
-    var readData: Data?
-    var writeData: Data?
+    private let state = OSAllocatedUnfairLock(initialState: (read: Data?.none, write: Data?.none))
+    private let outgoing = AsyncStream<Data>.makeStream()
+    var commands: AsyncStream<Data> { outgoing.stream }
+    var readData: Data? {
+      get { state.withLock { $0.read } }
+      set { state.withLock { $0.read = newValue } }
+    }
+    var writeData: Data? {
+      get { state.withLock { $0.write } }
+      set { state.withLock { $0.write = newValue } }
+    }
     var peripheralDidReceiveConnectionRequestResult: Result<Void, Error>
     init(peripheralDidReceiveConnectionRequestResult: Result<Void, Error> = .success(())) {
       self.peripheralDidReceiveConnectionRequestResult = peripheralDidReceiveConnectionRequestResult
@@ -33,8 +47,6 @@ class MockPeripheral: @unchecked Sendable {
       return peripheralDidReceiveConnectionRequestResult
     }
 
-  
- 
     // Read requests
     func peripheral(
       _ peripheral: CBMPeripheralSpec,
@@ -66,6 +78,7 @@ class MockPeripheral: @unchecked Sendable {
       data: Data
     ) {
       writeData = data
+      outgoing.continuation.yield(data)
     }
 
     func peripheral(
@@ -123,4 +136,13 @@ class MockPeripheral: @unchecked Sendable {
 
     return spec.build()
   }
+}
+
+// The mock's advertising timers and the default mock manager both run on
+// the main queue. Reset the radio there too, including between test cases.
+@MainActor
+func simulatePeripherals(_ devices: [CBMPeripheralSpec]) {
+  CBMCentralManagerMock.simulateInitialState(.poweredOff)
+  CBMCentralManagerMock.simulatePeripherals(devices)
+  CBMCentralManagerMock.simulateInitialState(.poweredOn)
 }

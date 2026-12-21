@@ -1,107 +1,81 @@
 import AsyncObservable
 @preconcurrency import CoreBluetooth
-// import AsyncAlgorithms
 @preconcurrency import CoreBluetoothMock
 import Foundation
 
-/// This class wraps the `CBMCentralManager` class and provides an async interface for interacting with it.
+/// Discovers and connects to Bluetooth peripherals. Keep this actor alive for the
+/// duration of your Bluetooth work. Wait for `.poweredOn` before sending commands.
 ///
-/// You can initialize a ``CentralManager`` with optional parameters, but you probably don't need to pass in any of them. Just call `CentralManager()`.
-/// Once you've created a ``CentralManager``, you'll need to call start before using any of the other methods. From there, it's very similar to using a `CBCentralManager`, but data is accessed using swift concurrency instead of delegate methods.
-///
-/// Example:
 /// ```swift
-/// import AsyncCoreBluetooth
-///
-/// let centralManager = CentralManager()
-///
-/// for await bleState in await centralManager.start() {
-///   switch bleState {
-///     case .unknown:
-///       print("Unkown")
-///     case .resetting:
-///       print("Resetting")
-///     case .unsupported:
-///       print("Unsupported")
-///     case .unauthorized:
-///       print("Unauthorized")
-///     case .poweredOff:
-///       print("Powered Off")
-///     case .poweredOn:
-///       print("Powered On, ready to scan")
-///       break
+/// let manager = CentralManager()
+/// for await state in await manager.start() {
+///   guard state == .poweredOn else { continue }
+///   for await device in try await manager.scanForPeripheralsStream(withServices: nil) {
+///     print(device.identifier)
 ///   }
-/// }
-///
-/// for await devices in try await centralManager.scanForPeripherals(withServices: []) {
-///   print("Found device: \(device)")
+///   break
 /// }
 /// ```
-///
 public actor CentralManager {
-  // A flag to force mocking also on physical device. Useful for testing.
   private let forceMock: Bool
-  // An optional dispatch queue to be passed into CBMCentralManager. Probably unnessary since this thing is an actor and all outside method calls are going to be async.
-  private let queue: DispatchQueue?
-  // An optional `options` dictionary to be passed into CBMCentralManager.
+  private let executor: BluetoothExecutor
   private let options: [String: Any]?
+  private lazy var centralManagerDelegate = CentralManagerDelegate(centralManager: self)
+  private var backend: CBMCentralManager?
+  private var store = PeripheralStore()
+  private var connections: [UUID: Peripheral] = [:]
+  private var scan: Scan?
 
-  // The internal delegate used to receive data from core data and emit that data using swift concurrency
-  private lazy var centralManagerDelegate: CentralManagerDelegate = .init(centralManager: self)
+  // CBM's native adapter reads and changes its peripheral cache both from
+  // callbacks and from commands. Use one serial queue for both.
+  public nonisolated var unownedExecutor: UnownedSerialExecutor {
+    executor.asUnownedSerialExecutor()
+  }
 
-  /// An optional delegate for a more clasical implementation.
-  ///
-  /// The delegate methods will get called straight from the CBMCentralManager delegate without going through the CentralManager actor. Avoid using this if you can and just use async streams.
-  /// However, if you really need to use the delegate, you can pass it in here. This will not effect the async streams.
+  /// The optional legacy delegate receives the original callback payloads on the manager's queue.
   public var delegate: CBMCentralManagerDelegate?
 
-  /// The underlying CBMCentralManager instance.
-  ///
-  /// Avoid using this if you can. It's been left public in case this library missed some functionality that is only available in the underlying CBMCentralManager.
-  public lazy var centralManager: CBMCentralManager = CBMCentralManagerFactory.instance(
-    delegate: centralManagerDelegate,
-    queue: queue,
-    options: options,
-    forceMock: forceMock
-  )
+  /// The underlying manager. Replacing its delegate bypasses async delivery.
+  public var centralManager: CBMCentralManager {
+    get {
+      if let backend { return backend }
+      let manager = CBMCentralManagerFactory.instance(
+        delegate: centralManagerDelegate,
+        queue: executor.queue,
+        options: options,
+        forceMock: forceMock
+      )
+      backend = manager
+      return manager
+    }
+    set { backend = newValue }
+  }
 
-  /// The current Bluetooth state as an observable property.
-  ///
-  /// This property can be observed using AsyncSequence to monitor changes to the Bluetooth state.
-  /// ```swift
-  /// Task {
-  ///   for await state in centralManager.bleState {
-  ///     print("BLE state changed to: \(state)")
-  ///   }
-  /// }
-  /// ```
-  @MainActor
-  let _bleState: AsyncObservable<CBMManagerState> = .init(.unknown)
+  private let _bleState = BluetoothState<CBMManagerState>(.unknown)
+  private let _isScanning = BluetoothState(false)
+  private let _peripheralsScanned = BluetoothState<[Peripheral]>([])
+
+  /// Current Bluetooth availability, initially `.unknown`.
   @MainActor
   public var bleState: some AsyncObservableReadOnly<CBMManagerState> { _bleState }
 
-  /// Indicates whether the central manager is currently scanning for peripherals.
-  ///
-  /// This property can be observed using AsyncSequence to monitor changes to the scanning state.
-  /// ```swift
-  /// Task {
-  ///   for await isScanning in centralManager.isScanning {
-  ///     print("Scanning state changed to: \(isScanning)")
-  ///   }
-  /// }
-  /// ```
-  @MainActor
-  let _isScanning: AsyncObservable<Bool> = .init(false)
+  /// Whether a scan started or restored by this manager is active.
   @MainActor
   public var isScanning: some AsyncObservableReadOnly<Bool> { _isScanning }
 
-  /// Initializes the central manager with optional parameters, but you probably don't need to pass in any of them. Just call `CentralManager()`
-  ///
+  /// Unique devices in first-discovery order. Starting another scan clears this list.
+  @MainActor
+  public var peripheralsScanned: some AsyncObservableReadOnly<[Peripheral]> { _peripheralsScanned }
+
+  /// Creates a manager without starting Bluetooth.
   /// - Parameters:
-  ///   - delegate: An optional delegate for a more clasical implementation.
-  ///   - queue: An optional dispatch queue for delegate callbacks.
-  ///   - options: An optional dictionary containing options for the central manager.
-  ///   - forceMock: A flag to determine whether to use a mock central manager.
+  ///   - delegate: Optional legacy delegate for CoreBluetoothMock callbacks.
+  ///   - queue: Optional target queue. Native Bluetooth uses a private serial queue
+  ///     by default. The mock defaults to the main queue to share its advertising timers.
+  ///   - options: Manager initialization options, including an optional restoration identifier.
+  ///     Capture restored identifiers in the delegate's `willRestoreState` callback.
+  ///     After `.poweredOn`, retrieve them through this manager and rediscover their services.
+  ///   - forceMock: Use the simulated backend even on physical devices.
   public init(
     delegate: CBMCentralManagerDelegate? = nil,
     queue: DispatchQueue? = nil,
@@ -109,480 +83,351 @@ public actor CentralManager {
     forceMock: Bool = false
   ) {
     self.delegate = delegate
-    self.queue = queue
+    // The factory always uses the mock on simulators. Its advertising timers
+    // access the mock's peripheral map directly from the main run loop.
+    #if targetEnvironment(simulator)
+      let usesMock = true
+    #else
+      let usesMock = forceMock
+    #endif
+    let target = queue ?? (usesMock ? DispatchQueue.main : nil)
+    self.executor = BluetoothExecutor(label: "AsyncCoreBluetooth.CentralManager", target: target)
     self.options = options
-    self.forceMock = forceMock
+    self.forceMock = usesMock
   }
 
-  // MARK: - ble states (CentralManagerState)
+  deinit {
+    if !_peripheralsScanned.current.isEmpty { _peripheralsScanned.update([]) }
+    if let scan {
+      scan.continuation?.finish()
+      _isScanning.update(false)
+      if let backend {
+        executor.queue.async {
+          if backend.state == .poweredOn { backend.stopScan() }
+        }
+      }
+    }
+    let active = Array(connections.values)
+    if let backend, !active.isEmpty {
+      Task {
+        for peripheral in active {
+          await peripheral.withCBPeripheral { source in
+            if backend.state == .poweredOn, source.state == .connected || source.state == .connecting {
+              backend.cancelPeripheralConnection(source)
+            }
+          }
+          await peripheral.setConnectionState(.disconnected(CBMError(.operationCancelled)))
+        }
+      }
+    }
+  }
 
-  /// Starts the central manager and starts monitoring the `CentralManagerState` changes.
-  ///
-  /// This method is safe to call multiple times.
-  ///
-  /// This function retrieves the state from the underlying central manager and updates the published `bleState` property.
-  /// You can also monitor the state changes using an async stream by calling the other `start() -> AsyncStream<CentralManagerState>` method
-  ///
-  /// Example usage:
-  /// ```swift
-  /// for await state in await centralManager.start() {
-  ///   print("BLE state changed to: \(state)")
-  /// }
-  /// ```
-  ///
-  /// or
-  ///
-  /// ```swift
-  /// Task {
-  ///   for await state in centralManager.bleState {
-  ///     print("BLE state changed to: \(state)")
-  ///   }
-  /// }
-  /// centralManager.start()
-  /// ```
+  /// Starts the manager once. Each call returns an independent subscription
+  /// with the current state followed by subsequent delegate updates.
   @discardableResult
   public func start() -> StreamOf<CBMManagerState> {
-    // because it's lazy, this will also trigger the central being started
-    _bleState.update(centralManager.state)
+    _ = centralManager
     return _bleState.stream
   }
 
-  // MARK: - Scanning or Stopping Scans of Peripherals
+  // MARK: - Scanning
 
-  // internally manage the scanForPeripheralsContinuation continuations
-  var scanForPeripheralsContinuation: AsyncStream<Peripheral>.Continuation?
-  func setScanForPeripheralsContinuation(
-    _ scanForPeripheralsContinuation: AsyncStream<Peripheral>.Continuation?
-  ) {
-    self.scanForPeripheralsContinuation = scanForPeripheralsContinuation
+  private struct Scan {
+    let id: UUID
+    let allowDuplicates: Bool
+    let continuation: AsyncStream<Peripheral>.Continuation?
+    var seen: Set<UUID> = []
   }
 
-  /// A collection of peripherals that have been discovered during scanning.
+  /// Starts a scan and returns a single-consumer stream. It keeps the newest 64
+  /// pending discoveries. Use ``peripheralsScanned`` for the unique devices processed.
+  /// At most 256 advertisements can wait for processing. Further advertisements
+  /// are ignored until space becomes available. Stopping a scan frees its slots.
   ///
-  /// This property can be observed using AsyncSequence to monitor newly discovered peripherals.
-  /// ```swift
-  /// Task {
-  ///   for await peripherals in centralManager.peripheralsScanned {
-  ///     print("Updated peripherals list: \(peripherals.map { $0.name ?? "Unknown" })")
-  ///   }
-  /// }
-  /// ```
-  @MainActor
-  let _peripheralsScanned: AsyncObservable<[Peripheral]> = .init([])
-  @MainActor
-  public var peripheralsScanned: some AsyncObservableReadOnly<[Peripheral]> { _peripheralsScanned }
-
-  // so we don't handle the same peripheral multiple times
-  private var _peripheralsScannedIds: Set<UUID> = []
-  internal func clearPeripheralsScanned() {
-    _peripheralsScannedIds.removeAll()
-    _peripheralsScanned.update([])
-  }
-  internal func addPeripheralsScannedId(id: UUID) -> Bool {
-    if _peripheralsScannedIds.contains(id) {
-      return false
+  /// Cancellation while waiting for a result, or releasing the stream and its
+  /// iterators, lets the next scan start immediately. If you keep the stream after leaving a loop,
+  /// call ``stopScan()`` explicitly. Passing the allow-duplicates option yields
+  /// repeated advertisements without duplicating the device in the list.
+  /// - Throws: `CentralManagerError.notPoweredOn`, `CentralManagerError.alreadyScanning`,
+  ///   or `CancellationError` if the task was already cancelled.
+  public func scanForPeripheralsStream(withServices services: [CBUUID]?, options: [String: Any]? = nil) throws -> AsyncStream<Peripheral> {
+    try checkScanAvailability()
+    let id = UUID()
+    let (stream, continuation) = AsyncStream<Peripheral>.makeStream(bufferingPolicy: .bufferingNewest(64))
+    continuation.onTermination = { [weak self, weak centralManagerDelegate] reason in
+      guard case .cancelled = reason else { return }
+      centralManagerDelegate?.endScan(id)
+      Task { await self?.stopScan(id: id) }
     }
-    _peripheralsScannedIds.insert(id)
-    return true
+    beginScan(id: id, options: options, continuation: continuation)
+    centralManager.scanForPeripherals(withServices: services, options: options)
+    return stream
   }
 
-  private var servicesToScanFor: [CBUUID]?
-
-  /// Starts scanning for peripherals that are advertising services and returns an AsyncStream of discovered peripherals.
-  ///
-  /// This method uses Swift concurrency to handle the scan lifecycle. The scan will automatically stop when:
-  /// - The task is canceled
-  /// - You break out of the loop iterating through the AsyncStream
-  /// - The stream is terminated for any other reason
-  ///
-  /// You do NOT need to manually call ``stopScan()`` when using this method, as the scan is automatically
-  /// stopped when the stream terminates.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// do {
-  ///   for await device in try await centralManager.scanForPeripheralsStream(withServices: [...]) {
-  ///     print("Found device: \(device)")
-  ///     // maybe add the device to a published set of devices you can present to the user
-  ///     // break out of the loop or cancel the parent task when you're done scanning
-  ///   }
-  ///   // Scan automatically stops when the loop exits or task is canceled
-  /// } catch {
-  ///   print("Error scanning: \(error)")
-  /// }
-  /// ```
-  ///
-  /// - Parameters:
-  ///   - services: An array of service UUIDs to scan for, or nil to scan for all services.
-  ///   - options: An optional dictionary specifying options for the scan.
-  /// - Returns: An AsyncStream providing discovered peripherals as they are found.
-  /// - Throws:
-  ///   - `CentralManagerError.notPoweredOn` if the central manager is **not** in the poweredOn state.
-  ///   - `CentralManagerError.alreadyScanning` if the central manager is already scanning.
-  ///
-  public func scanForPeripheralsStream(withServices services: [CBUUID]?, options _: [String: Any]? = nil) throws -> AsyncStream<Peripheral> {
-    guard centralManager.state == .poweredOn else {
-      throw CentralManagerError.notPoweredOn
-    }
-    guard !_isScanning.current else {
-      throw CentralManagerError.alreadyScanning
-    }
-    servicesToScanFor = services
-    _isScanning.update(true)
-    clearPeripheralsScanned()
-    return AsyncStream { [weak self] continuation in
-      guard let self = self else {
-        return
-      }
-      Task {
-        await self.setScanForPeripheralsContinuation(continuation)
-        await self.centralManager.scanForPeripherals(withServices: await self.servicesToScanFor)
-      }
-
-      continuation.onTermination = { @Sendable [weak self] _ in
-        guard let self = self else {
-          return
-        }
-        Task {
-          await self.stopScan()
-        }
-      }
-    }
+  /// Starts a scan that continues until ``stopScan()`` or the radio becomes unavailable.
+  public func scanForPeripherals(withServices services: [CBUUID]?, options: [String: Any]? = nil) throws {
+    try checkScanAvailability()
+    beginScan(id: UUID(), options: options, continuation: nil)
+    centralManager.scanForPeripherals(withServices: services, options: options)
   }
 
-  /// Starts scanning for peripherals that are advertising services.
-  ///
-  /// IMPORTANT: Unlike the stream version, this method starts scanning but does NOT automatically stop.
-  /// You MUST explicitly call ``stopScan()`` when you want to stop scanning.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// try centralManager.scanForPeripherals(withServices: [...])
-  /// // Do something with scanned peripherals
-  /// // ...
-  /// // When finished, manually stop the scan
-  /// centralManager.stopScan()
-  /// ```
-  ///
-  /// See https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/1518986-scanforperipherals
-  ///
-  /// - Throws:
-  ///   - `CentralManagerError.notPoweredOn` if the central manager is **not** in the poweredOn state.
-  ///   - `CentralManagerError.alreadyScanning` if the central manager is already scanning.
-  ///
-  public func scanForPeripherals(withServices services: [CBUUID]?, options _: [String: Any]? = nil) throws {
-    guard centralManager.state == .poweredOn else {
-      throw CentralManagerError.notPoweredOn
-    }
-    guard !_isScanning.current else {
-      throw CentralManagerError.alreadyScanning
-    }
-    servicesToScanFor = services
-    _isScanning.update(true)
-    clearPeripheralsScanned()
-    centralManager.scanForPeripherals(withServices: services)
-  }
-
-  /// Starts scanning for peripherals that are advertising services, using UUID identifiers.
-  ///
-  /// IMPORTANT: Unlike the stream version, this method starts scanning but does NOT automatically stop.
-  /// You MUST explicitly call ``stopScan()`` when you want to stop scanning.
-  ///
-  /// See https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/1518986-scanforperipherals
-  ///
-  /// - Throws:
-  ///   - `CentralManagerError.notPoweredOn` if the central manager is **not** in the poweredOn state.
-  ///   - `CentralManagerError.alreadyScanning` if the central manager is already scanning.
-  ///
+  /// Starts a manually stopped scan using Foundation UUIDs.
   public func scanForPeripherals(withServices services: [UUID], options: [String: Any]? = nil) throws {
-    try scanForPeripherals(withServices: services.map { CBUUID(nsuuid: $0) }, options: options)
+    try scanForPeripherals(withServices: services.map(CBUUID.init(nsuuid:)), options: options)
   }
 
-  /// Scans for peripherals that are advertising services and returns an AsyncStream of discovered peripherals.
-  ///
-  /// This method uses Swift concurrency to handle the scan lifecycle. The scan will automatically stop when:
-  /// - The task is canceled
-  /// - You break out of the loop iterating through the AsyncStream
-  /// - The stream is terminated for any other reason
-  ///
-  /// You do NOT need to manually call ``stopScan()`` when using this method, as the scan is automatically
-  /// stopped when the stream terminates.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// for await device in try await centralManager.scanForPeripheralsStream(withServices: [...]) {
-  ///   print("Found device: \(device)")
-  ///   // Process discovered peripherals
-  /// }
-  /// // Scan automatically stops when the loop exits or task is canceled
-  /// ```
-  ///
-  /// See https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/1518986-scanforperipherals
-  ///
-  /// - Throws:
-  ///   - `CentralManagerError.notPoweredOn` if the central manager is **not** in the poweredOn state.
-  ///   - `CentralManagerError.alreadyScanning` if the central manager is already scanning.
-  ///
+  /// Starts a streaming scan using Foundation UUIDs.
   public func scanForPeripheralsStream(withServices services: [UUID], options: [String: Any]? = nil) throws -> AsyncStream<Peripheral> {
-    return try scanForPeripheralsStream(withServices: services.map { CBUUID(nsuuid: $0) }, options: options)
+    try scanForPeripheralsStream(withServices: services.map(CBUUID.init(nsuuid:)), options: options)
   }
 
-  /// Asks the central manager to stop scanning for peripherals.
-  ///
-  /// This method should be called to manually stop a scan started with ``scanForPeripherals(withServices:options:)``.
-  ///
-  /// NOTE: You typically DON'T need to call this method when using ``scanForPeripheralsStream(withServices:options:)``,
-  /// as that method automatically stops scanning when the returned AsyncStream is terminated
-  /// (by breaking out of the loop or canceling the task).
-  ///
-  /// See https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/1518984-stopscan
+  // The backend can already report poweredOn while a previous loss is still
+  // queued. Its cleanup would otherwise invalidate newly issued commands.
+  private var backendIsReady: Bool {
+    centralManager.state == .poweredOn && !centralManagerDelegate.hasPendingPowerLoss
+  }
+
+  private var canIssueCommands: Bool {
+    backendIsReady && _bleState.current == .poweredOn
+  }
+
+  private func checkScanAvailability() throws {
+    try Task.checkCancellation()
+    guard canIssueCommands else { throw CentralManagerError.notPoweredOn }
+    if let scan, !centralManagerDelegate.isActiveScan(scan.id) { stopScan(id: scan.id) }
+    guard scan == nil, !centralManager.isScanning else { throw CentralManagerError.alreadyScanning }
+  }
+
+  private func beginScan(id: UUID, options: [String: Any]?, continuation: AsyncStream<Peripheral>.Continuation?) {
+    let allowDuplicates = options?[CBMCentralManagerScanOptionAllowDuplicatesKey] as? Bool ?? false
+    scan = Scan(id: id, allowDuplicates: allowDuplicates, continuation: continuation)
+    centralManagerDelegate.setScanID(id)
+    _peripheralsScanned.update([])
+    store.discardReleasedPeripherals()
+    _isScanning.update(true)
+  }
+
+  /// Stops the active scan and finishes its stream. Safe to call repeatedly.
   public func stopScan() {
-    centralManager.stopScan()
-    setScanForPeripheralsContinuation(nil)
+    guard let scan else { return }
+    stopScan(id: scan.id)
+  }
+
+  private func stopScan(id: UUID) {
+    guard scan?.id == id else { return }
+    if centralManager.state == .poweredOn { centralManager.stopScan() }
+    finishScan()
+  }
+
+  private func finishScan() {
+    guard let scan else { return }
+    self.scan = nil
+    centralManagerDelegate.endScan(scan.id)
     _isScanning.update(false)
+    scan.continuation?.finish()
   }
 
-  // MARK: - Establishing or Canceling Connections with Peripherals
+  // MARK: - Connections
 
-  /// ## Establishing or Canceling Connections with Peripherals
-
-  // https://developer.apple.com/documentation/corebluetooth/cbcentralmanager#1667358
-
-  func updatePeripheralConnectionState(peripheralUUID: UUID, state: PeripheralConnectionState) async {
-    let peripheral = await Peripheral.getPeripheral(peripheralUUID: peripheralUUID)
-    await peripheral?.setConnectionState(state)
-  }
-
-  /// Establishes a local connection to a peripheral.
+  /// Starts a local connection and returns its current and subsequent states.
+  /// Repeated calls while connecting, connected or disconnecting only subscribe.
+  /// Canceling the observer leaves the connection intact.
   ///
-  /// This method attempts to connect to the specified peripheral and returns an AsyncStream that provides
-  /// updates about the connection state. The stream will continue to emit updates even after the peripheral
-  /// is connected, allowing you to monitor disconnection events.
-  ///
-  /// Important: Canceling the task will NOT disconnect the peripheral. You must call ``cancelPeripheralConnection(_:)`` 
-  /// to disconnect. This allows you to keep monitoring for changes to device state even after a connection or disconnection.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// let connectionStream = await centralManager.connect(peripheral)
-  /// for await connectionState in connectionStream {
-  ///   switch connectionState {
-  ///   case .connected:
-  ///     print("Connected to peripheral")
-  ///     // Discover services, characteristics, etc.
-  ///   case .disconnected(let error):
-  ///     if let error = error {
-  ///       print("Disconnected with error: \(error)")
-  ///     } else {
-  ///       print("Disconnected normally")
-  ///     }
-  ///     break
-  ///   case .connecting:
-  ///     print("Connecting...")
-  ///   case .disconnecting:
-  ///     print("Disconnecting...")
-  ///   case .failedToConnect(let error):
-  ///     print("Failed to connect: \(error)")
-  ///     break
-  ///   }
-  /// }
-  /// ```
-  ///
-  /// - Parameters:
-  ///   - peripheral: The peripheral to connect to.
-  ///   - options: An optional dictionary specifying connection options.
-  /// - Returns: An AsyncStream providing updates about the connection state.
-  @discardableResult public func connect(_ peripheral: Peripheral, options: [String: Any]? = nil) async -> StreamOf<PeripheralConnectionState> {
-    // https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/peripheral_connection_options
-    let currentConnectionState = await peripheral.connectionState.current
-    guard currentConnectionState != .connected else {
-      return await peripheral.connectionState.stream
+  /// Passing a handle from another manager returns a single `.failedToConnect`
+  /// with `.unknownDevice`. Retrieve its identifier from this manager first.
+  @discardableResult
+  public func connect(_ peripheral: Peripheral, options: [String: Any]? = nil) async -> StreamOf<PeripheralConnectionState> {
+    guard let source = store.source(for: peripheral) else { return failure(.unknownDevice) }
+    guard canIssueCommands else { return failure(.notConnected) }
+    switch peripheral._connectionState.current {
+    case .connecting, .connected, .disconnecting:
+      return peripheral._connectionState.stream
+    case .disconnected, .failedToConnect:
+      break
     }
-    guard currentConnectionState != .connecting else {
-      return await peripheral.connectionState.stream
+    // A native connect looks up the peripheral by identifier in the adapter cache.
+    // Reject a replaced native device before going into a state that can
+    // never accept its callbacks. Retrieve the identifier for a fresh handle.
+    if centralManager is CBMCentralManagerNative {
+      guard let current = centralManager.retrievePeripherals(withIdentifiers: [source.identifier]).first,
+        store.sameDevice(current, source)
+      else { return failure(.unknownDevice) }
     }
-
-    await peripheral.setConnectionState(.connecting)
-
-    let stream = await peripheral.connectionState.stream
-    let cbPeripheral = await peripheral.cbPeripheral
-
-    centralManager.connect(cbPeripheral, options: options)
-
+    connections[source.identifier] = peripheral
+    peripheral._connectionState.update(.connecting)
+    let stream = peripheral._connectionState.stream
+    store.beginConnection(to: peripheral, after: centralManagerDelegate.lastConnectionSequence)
+    centralManager.connect(source, options: options)
     return stream
   }
 
-  /// Cancels an active or pending local connection to a peripheral.
-  ///
-  /// This method attempts to disconnect from the specified peripheral and returns an AsyncStream that provides
-  /// updates about the disconnection process. The stream will emit a `.disconnecting` state followed by a 
-  /// `.disconnected` state when the disconnection completes.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// let disconnectionStream = await centralManager.cancelPeripheralConnection(peripheral)
-  /// for await connectionState in disconnectionStream {
-  ///   switch connectionState {
-  ///   case .disconnected(let error):
-  ///     if let error = error {
-  ///       print("Disconnected with error: \(error)")
-  ///     } else {
-  ///       print("Disconnected successfully")
-  ///     }
-  ///     break
-  ///   case .disconnecting:
-  ///     print("Disconnecting...")
-  ///   default:
-  ///     print("Unexpected state: \(connectionState)")
-  ///   }
-  /// }
-  /// ```
-  ///
-  /// - Parameter peripheral: The peripheral to disconnect from.
-  /// - Returns: An AsyncStream providing updates about the disconnection process.
-  @discardableResult public func cancelPeripheralConnection(_ peripheral: Peripheral) async -> StreamOf<PeripheralConnectionState> {
-    // https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/peripheral_connection_options
-    let currentConnectionState = await peripheral.connectionState.current
-    if case .disconnected = currentConnectionState {
-      return await peripheral.connectionState.stream
+  /// Cancels a pending or established connection. A repeated call subscribes to
+  /// the ongoing transition without issuing a second cancellation.
+  @discardableResult
+  public func cancelPeripheralConnection(_ peripheral: Peripheral) async -> StreamOf<PeripheralConnectionState> {
+    guard let source = store.source(for: peripheral) else { return failure(.unknownDevice) }
+    switch peripheral._connectionState.current {
+    case .disconnected, .failedToConnect, .disconnecting:
+      return peripheral._connectionState.stream
+    case .connecting, .connected:
+      break
     }
-    if case .failedToConnect = currentConnectionState {
-      return await peripheral.connectionState.stream
-    }
-    guard currentConnectionState != .disconnecting else {
-      return await peripheral.connectionState.stream
-    }
-
-    await peripheral.setConnectionState(.disconnecting)
-
-    let stream = await peripheral.connectionState.stream
-
-    let cbPeripheral = await peripheral.cbPeripheral
-    centralManager.cancelPeripheralConnection(cbPeripheral)
-
+    guard canIssueCommands else { return peripheral._connectionState.stream }
+    peripheral._connectionState.update(.disconnecting)
+    let stream = peripheral._connectionState.stream
+    centralManager.cancelPeripheralConnection(source)
     return stream
   }
 
-  // MARK: - Retrieving Lists of Peripherals
+  private func failure(_ code: CBMError.Code) -> StreamOf<PeripheralConnectionState> {
+    StreamOf { continuation in
+      continuation.yield(.failedToConnect(CBMError(code)))
+      continuation.finish()
+    }
+  }
 
-  // https://developer.apple.com/documentation/corebluetooth/cbcentralmanager/1519127-retrieveperipherals
+  // MARK: - Retrieval and feature support
 
-  var retreivedPeripherals: [UUID: Peripheral] = [:]
-
-  /// Returns a list of known peripherals that are currently connected to the system and match the specified services.
+  /// Returns system-connected devices matching the services. Connect locally
+  /// before using a device that was connected by another application.
   ///
-  /// This method searches the system for connected peripherals that are advertising the specified services.
-  /// It can be used to find peripherals that were connected by a different app or process.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// let heartRateServiceUUID = CBUUID(string: "180D")
-  /// let connectedHeartRateMonitors = await centralManager.retrieveConnectedPeripherals(withServices: [heartRateServiceUUID])
-  /// for monitor in connectedHeartRateMonitors {
-  ///   print("Found connected heart rate monitor: \(monitor.name ?? "Unknown")")
-  /// }
-  /// ```
-  ///
-  /// - Parameter services: An array of service UUIDs to search for.
-  /// - Returns: An array of peripherals that are connected to the system and match the specified services.
+  /// Make simulated devices retrievable by identifier. If a simulated connection
+  /// is shared, implement `peripheral(_:didDisconnect:)` in the device's spec
+  /// delegate. Its default implementation asserts that no connections remain.
   public func retrieveConnectedPeripherals(withServices services: [CBUUID]) async -> [Peripheral] {
-    let cbPeripherals = centralManager.retrieveConnectedPeripherals(withServices: services)
-    var peripherals = [Peripheral]()
-    for cbPeripheral in cbPeripherals {
-      if let peripheral = await Peripheral.getPeripheral(cbPeripheral: cbPeripheral) {
-        print("got connected peripheral \(ObjectIdentifier(peripheral))")
-        peripherals.append(peripheral)
-        continue
-      }
-      let peripheral = await Peripheral.createPeripheral(cbPeripheral: cbPeripheral)
-      print("created connected peripheral \(ObjectIdentifier(peripheral))")
-      peripherals.append(peripheral)
+    guard canIssueCommands else { return [] }
+    var sources = centralManager.retrieveConnectedPeripherals(withServices: services)
+    if centralManager is CBMCentralManagerMock, !sources.isEmpty {
+      // For other apps' connections the mock returns detached copies. Only
+      // instances in its local lookup table accept connect and cancel commands.
+      sources = centralManager.retrievePeripherals(withIdentifiers: sources.map(\.identifier))
     }
-    return peripherals
+    return sources.map { store.peripheral(for: $0, executor: executor) }
   }
 
-  /// Returns a list of peripherals that CoreBluetooth has previously discovered.
-  ///
-  /// This method retrieves peripherals that were previously discovered by CoreBluetooth
-  /// and match the specified identifiers. The peripherals don't need to be currently connected.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// // Using UUIDs that were previously stored from discovered peripherals
-  /// let savedPeripheralIDs: [UUID] = loadSavedPeripheralIdentifiers()
-  /// let peripherals = await centralManager.retrievePeripherals(withIdentifiers: savedPeripheralIDs)
-  /// for peripheral in peripherals {
-  ///   print("Retrieved peripheral: \(peripheral.name ?? "Unknown")")
-  /// }
-  /// ```
-  ///
-  /// - Parameter identifiers: An array of UUIDs identifying the peripherals to retrieve.
-  /// - Returns: An array of peripherals matching the specified identifiers.
+  /// Returns known devices. A live peripheral always has the same identity within this manager.
   public func retrievePeripherals(withIdentifiers identifiers: [UUID]) async -> [Peripheral] {
-    let cbPeripherals = centralManager.retrievePeripherals(withIdentifiers: identifiers)
-    var peripherals = [Peripheral]()
-    for cbPeripheral in cbPeripherals {
-      if let peripheral = await Peripheral.getPeripheral(cbPeripheral: cbPeripheral) {
-        print("got peripheral \(ObjectIdentifier(peripheral))")
-        peripherals.append(peripheral)
-        continue
-      }
-      let peripheral = await Peripheral.createPeripheral(cbPeripheral: cbPeripheral)
-      peripherals.append(peripheral)
-      print("created peripheral \(ObjectIdentifier(peripheral))")
-
-    }
-    return peripherals
+    guard canIssueCommands else { return [] }
+    return centralManager.retrievePeripherals(withIdentifiers: identifiers).map { store.peripheral(for: $0, executor: executor) }
   }
 
-  /// Returns a single peripheral that CoreBluetooth has previously discovered with the specified identifier.
-  ///
-  /// This method is a convenience wrapper around `retrievePeripherals(withIdentifiers:)` for retrieving a single peripheral.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// if let peripheral = await centralManager.retrievePeripheral(withIdentifier: savedUUID) {
-  ///   print("Retrieved peripheral: \(peripheral.name ?? "Unknown")")
-  ///   await centralManager.connect(peripheral)
-  /// } else {
-  ///   print("Peripheral not found")
-  /// }
-  /// ```
-  ///
-  /// - Parameter identifier: A UUID identifying the peripheral to retrieve.
-  /// - Returns: The peripheral matching the specified identifier, or nil if not found.
+  /// Returns the known device matching an identifier, if available.
   public func retrievePeripheral(withIdentifier identifier: UUID) async -> Peripheral? {
-    let peripherals = await retrievePeripherals(withIdentifiers: [identifier])
-    return peripherals.first
+    await retrievePeripherals(withIdentifiers: [identifier]).first
   }
 
-  // MARK: - Inspecting Feature Support
-
-  /// Returns a boolean value representing the support for the provided features.
-  ///
-  /// Use this method to check if specific Bluetooth features are supported on the current device.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// #if !os(macOS)
-  /// if CentralManager.supports(.extendedScanAndConnect) {
-  ///   print("This device supports extended scan and connect")
-  /// }
-  /// #endif
-  /// ```
-  ///
-  /// - Parameter features: The features to check for support.
-  /// - Returns: A boolean value indicating whether the specified features are supported.
   #if !os(macOS)
+    /// Whether this platform supports the specified central features.
     public static func supports(_ features: CBMCentralManager.Feature) -> Bool {
-      return CBMCentralManager.supports(features)
+      CBMCentralManager.supports(features)
     }
   #endif
+}
 
-  // MARK: - Receiving Connection Events
+// MARK: - Ordered delegate delivery
 
-  /// See: https://developer.apple.com/documentation/corebluetooth/cbcentralmanager#3222461
-  func registerForConnectionEvents(options _: [CBMConnectionEventMatchingOption: Any]? = nil) {
-    // Not implemented yet
+extension CentralManager {
+  func receive(_ callback: CentralManagerDelegate.Callback) async {
+    let manager = centralManager
+    switch callback {
+    case .state(let state):
+      await updateState(state)
+      if state != .poweredOn { centralManagerDelegate.didProcessPowerLoss() }
+      delegate?.centralManagerDidUpdateState(manager)
+
+    case .restore(let dictionary, let scanID):
+      restore(dictionary, scanID: scanID)
+      delegate?.centralManager(manager, willRestoreState: dictionary)
+
+    case .discovery(let source, let data, let rssi, let id):
+      guard scan?.id == id, centralManagerDelegate.isActiveScan(id) else { return }
+      let peripheral = store.peripheral(for: source, executor: executor)
+      let firstDiscovery = scan?.seen.insert(source.identifier).inserted == true
+      if firstDiscovery {
+        _peripheralsScanned.update(_peripheralsScanned.current + [peripheral])
+      }
+      if firstDiscovery || scan?.allowDuplicates == true {
+        scan?.continuation?.yield(peripheral)
+      }
+      delegate?.centralManager(manager, didDiscover: source, advertisementData: data, rssi: rssi)
+
+    case .connected(let source, let sequence):
+      if let peripheral = store.activePeripheral(for: source, sequence: sequence), peripheral._connectionState.current == .connecting {
+        connections[source.identifier] = peripheral
+        await peripheral.setConnectionState(.connected)
+      }
+      delegate?.centralManager(manager, didConnect: source)
+
+    case .failed(let source, let error, let sequence):
+      if let peripheral = store.activePeripheral(for: source, sequence: sequence),
+        peripheral._connectionState.current == .connecting || peripheral._connectionState.current == .disconnecting
+      {
+        connections[source.identifier] = nil
+        let reason = error as? CBMError ?? CBMError(.unknown)
+        await peripheral.setConnectionState(.failedToConnect(reason))
+      }
+      delegate?.centralManager(manager, didFailToConnect: source, error: error)
+
+    case .disconnected(let source, let timestamp, let isReconnecting, let error, let sequence):
+      if let peripheral = store.activePeripheral(for: source, sequence: sequence) {
+        let reason = error.map { $0 as? CBMError ?? CBMError(.unknown) }
+        // A local cancellation may have crossed the system's automatic
+        // reconnect. Preserve the original flag for the raw delegate only.
+        let resume = isReconnecting && peripheral._connectionState.current != .disconnecting
+        if isReconnecting && !resume && manager.state == .poweredOn && (source.state == .connecting || source.state == .connected) {
+          manager.cancelPeripheralConnection(source)
+        }
+        connections[source.identifier] = resume ? peripheral : nil
+        // A reconnect starts a new GATT session. Invalidate old work first.
+        await peripheral.setConnectionState(.disconnected(reason))
+        if resume { peripheral._connectionState.update(.connecting) }
+      }
+      if let timestamp {
+        delegate?.centralManager(manager, didDisconnectPeripheral: source, timestamp: timestamp, isReconnecting: isReconnecting, error: error)
+      }
+      else {
+        delegate?.centralManager(manager, didDisconnectPeripheral: source, error: error)
+      }
+
+    case .connection(let event, let source):
+      delegate?.centralManager(manager, connectionEventDidOccur: event, for: source)
+
+    case .authorization(let source):
+      delegate?.centralManager(manager, didUpdateANCSAuthorizationFor: source)
+    }
+  }
+
+  private func updateState(_ state: CBMManagerState) async {
+    if state != .poweredOn {
+      finishScan()
+      let active = Array(connections.values)
+      connections.removeAll()
+      // Native handles become invalid below poweredOff. The mock also
+      // discards its peripheral map on power-off.
+      if state != .poweredOff || centralManager is CBMCentralManagerMock {
+        store = PeripheralStore()
+        _peripheralsScanned.update([])
+      }
+      for peripheral in active {
+        await peripheral.setConnectionState(.disconnected(CBMError(.notConnected)))
+      }
+    }
+    else if centralManager is CBMCentralManagerNative, !connections.isEmpty, backendIsReady {
+      // The native cancel path looks up restored handles in the adapter cache.
+      // Retrieve them again when the manager becomes ready.
+      _ = centralManager.retrievePeripherals(withIdentifiers: Array(connections.keys))
+    }
+    _bleState.update(state)
+  }
+
+  private func restore(_ dictionary: [String: Any], scanID: UUID?) {
+    let sources = dictionary[CBMCentralManagerRestoredStatePeripheralsKey] as? [CBMPeripheral] ?? []
+    for source in sources where source.state != .disconnected {
+      connections[source.identifier] = store.peripheral(for: source, executor: executor)
+    }
+    if let scanID {
+      let options = dictionary[CBMCentralManagerRestoredStateScanOptionsKey] as? [String: Any]
+      beginScan(id: scanID, options: options, continuation: nil)
+    }
   }
 }

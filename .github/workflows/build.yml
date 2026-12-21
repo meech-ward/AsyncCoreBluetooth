@@ -1,26 +1,38 @@
-name: test-async-core-bluetooth
-run-name: ${{ github.actor }} is running tests
-on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
+name: AsyncCoreBluetooth 1.x
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
 jobs:
-  build:
+  mac:
     runs-on: macos-latest
-
+    timeout-minutes: 30
     steps:
-      - uses: SwiftyLab/setup-swift@latest
+      - uses: actions/checkout@v7
         with:
-          swift-version: '6.0'
-
-      - name: Checkout code
-        uses: actions/checkout@v2
-
-      - name: Build
-        run: swift build
-
-      - name: Test
-        run: swift test --no-parallel
+          persist-credentials: false
+      - name: Record the selected Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          xcrun swift --version
+      - name: Confirm the adapter and versioned dependencies
+        run: |
+          xcrun swift package resolve
+          python3 - <<'PY'
+          import json
+          pins = {p["identity"]: p for p in json.load(open("Package.resolved"))["pins"]}
+          mock = pins["ios-corebluetooth-mock"]
+          assert mock["location"] == "https://github.com/nordicsemi/IOS-CoreBluetooth-Mock.git", mock
+          assert mock["state"].get("version") == "1.1.2", mock
+          collections = pins["swift-collections"]
+          assert collections["location"] == "https://github.com/apple/swift-collections.git", collections
+          version = tuple(map(int, collections["state"]["version"].split(".")))
+          assert (1, 1, 6) <= version < (2, 0, 0), collections
+          helper = pins["asyncobservable"]
+          assert helper["location"] == "https://github.com/meech-ward/AsyncObservable.git", helper
+          assert helper["state"].get("version", "").startswith("1."), helper
+          PY
+      - name: Test the release configuration
+        run: xcrun swift test --disable-automatic-resolution -c release -j 2

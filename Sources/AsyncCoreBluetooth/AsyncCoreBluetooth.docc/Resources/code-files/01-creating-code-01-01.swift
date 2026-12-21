@@ -1,26 +1,16 @@
-import Foundation
-import CoreBluetooth
 import AsyncCoreBluetooth
+import CoreBluetooth
 
-actor MyAppsBLEManager {
-  let centralManager = CentralManager()
+actor DeviceFinder {
+  private let central = CentralManager()
 
-  func start() async {
-    for await bleState in await centralManager.startStream() {
-      switch bleState {
-      case .unknown:
-        print("Unkown")
-      case .resetting:
-        print("Resetting")
-      case .unsupported:
-        print("Unsupported")
-      case .unauthorized:
-        print("Unauthorized")
-      case .poweredOff:
-        print("Powered Off")
-      case .poweredOn:
-        print("Powered On, ready to scan")
-      }
+  private func waitForBluetooth() async throws -> Bool {
+    for await state in await central.start() {
+      try Task.checkCancellation()
+      if state == .poweredOn { return true }
+      if state == .unauthorized || state == .unsupported { return false }
     }
+    try Task.checkCancellation()
+    return false
   }
 }

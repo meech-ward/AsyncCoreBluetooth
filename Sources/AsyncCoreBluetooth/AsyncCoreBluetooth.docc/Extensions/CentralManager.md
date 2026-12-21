@@ -1,95 +1,60 @@
 # ``AsyncCoreBluetooth/CentralManager``
 
-The core actor responsible for managing BLE operations, scanning for devices, and handling connections.
+A central that discovers devices, manages connections, and delivers Bluetooth events.
+
+@Metadata {
+    @DocumentationExtension(mergeBehavior: override)
+}
 
 ## Overview
 
-`CentralManager` is the entry point for all Bluetooth Low Energy (BLE) operations in AsyncCoreBluetooth. It provides an async-based interface to CoreBluetooth's functionality, allowing you to scan for peripherals, connect to them, and manage connections using Swift's modern concurrency features.
+Create a manager for the lifetime of your Bluetooth work. The manager lazily
+starts its backend. Wait for `.poweredOn` from ``start()`` before scanning,
+connecting, or retrieving known peripherals.
 
-### Actor-Based Design
+A streaming scan returns the newest 64 pending discoveries. Use
+``peripheralsScanned`` for a unique list in discovery order. A new scan clears
+the list. The manual scan API leaves the scan running until ``stopScan()`` or
+a loss of Bluetooth availability.
 
-The `CentralManager` is implemented as a Swift actor, ensuring all Bluetooth operations are thread-safe. This eliminates common threading issues that can arise when using CoreBluetooth's delegate-based API.
+### Receive advertisement and restoration data
 
-### Observable Properties
+Supply a delegate to ``init(delegate:queue:options:forceMock:)``. Its discovery
+callback includes the advertised data and RSSI for that report. On an established
+connection, use ``Peripheral/readRSSI()`` to request another signal reading.
 
-The `CentralManager` provides several `AsyncObservable` properties that you can observe over time:
-
-- `bleState`: The current Bluetooth state of the device (poweredOn, poweredOff, etc.)
-- `peripheralsScanned`: A collection of peripherals discovered during scanning
-- `isScanning`: Whether the central manager is currently scanning
-
-### Example Usage
-
-```swift
-// Initialize a CentralManager
-let centralManager = CentralManager()
-
-// Start the central manager and wait for Bluetooth to be ready
-for await state in await centralManager.start() {
-    if state == .poweredOn {
-        // Bluetooth is now ready for use
-        break
-    }
-}
-
-// Scan for peripherals with a specific service
-let heartRateServiceUUID = CBUUID(string: "180D")
-for await peripheral in try await centralManager.scanForPeripheralsStream(withServices: [heartRateServiceUUID]) {
-    // Process each discovered peripheral
-    print("Found peripheral: \(peripheral.name.current ?? "Unknown") (\(peripheral.identifier))")
-}
-
-// Connect to a peripheral
-let connectionStateStream = try await centralManager.connect(peripheral)
-for await state in connectionStateStream {
-    switch state {
-    case .connected:
-        print("Connected successfully!")
-    case .failedToConnect(let error):
-        print("Failed to connect: \(error)")
-    case .disconnected(let error):
-        if let error = error {
-            print("Disconnected with error: \(error)")
-        } else {
-            print("Disconnected normally")
-        }
-    case .connecting:
-        print("Connecting...")
-    case .disconnecting:
-        print("Disconnecting...")
-    }
-}
-
-// Disconnect from peripheral
-try await centralManager.cancelPeripheralConnection(peripheral)
-```
+For state restoration, configure a restoration identifier and recreate the manager
+with the same identifier when the app relaunches. Capture peripheral identifiers
+in the delegate's `willRestoreState` callback. Once the manager is powered on,
+retrieve the devices and rediscover the services you need.
 
 ## Topics
 
-### Initialization
+### Starting and observing
 
 - ``init(delegate:queue:options:forceMock:)``
-
-### Managing BLE States
-
 - ``start()``
 - ``bleState``
 
-### Scanning for Peripherals
+### Scanning
 
-- ``scanForPeripherals(withServices:options:)``
-- ``scanForPeripheralsStream(withServices:options:)``
+- ``scanForPeripheralsStream(withServices:options:)-([CBUUID]?,_)``
+- ``scanForPeripheralsStream(withServices:options:)-([UUID],_)``
+- ``scanForPeripherals(withServices:options:)-([CBUUID]?,_)``
+- ``scanForPeripherals(withServices:options:)-([UUID],_)``
 - ``stopScan()``
 - ``isScanning``
 - ``peripheralsScanned``
 
-### Managing Peripheral Connections
+### Connections
 
 - ``connect(_:options:)``
 - ``cancelPeripheralConnection(_:)``
-
-### Retrieving Peripherals
-
 - ``retrieveConnectedPeripherals(withServices:)``
 - ``retrievePeripherals(withIdentifiers:)``
 - ``retrievePeripheral(withIdentifier:)``
+
+### Delegate integration
+
+- ``delegate``
+- ``centralManager``

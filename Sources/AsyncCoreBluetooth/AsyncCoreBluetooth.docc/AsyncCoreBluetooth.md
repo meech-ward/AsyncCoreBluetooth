@@ -1,108 +1,56 @@
 # ``AsyncCoreBluetooth``
 
-A modern Swift concurrency wrapper for CoreBluetooth.
+Find Bluetooth Low Energy peripherals, connect to them, and exchange data using Swift concurrency.
 
 @Metadata {
-    @PageImage(
-        purpose: icon, 
-        source: "icon", 
-        alt: "A technology icon representing the AsyncCoreBluetooth framework.")
+    @PageImage(purpose: icon, source: "icon", alt: "AsyncCoreBluetooth")
     @PageColor(green)
 }
 
 ## Overview
 
-AsyncCoreBluetooth is a Swift library that wraps Apple's CoreBluetooth framework with a modern, concurrency-based API. It allows you to interact with Bluetooth Low Energy (BLE) devices using Swift's async/await pattern, making your code more readable and easier to maintain.
+A ``CentralManager`` owns a scan and the connections your app opens. Each
+``Peripheral`` discovers services, reads values, and writes commands for one device.
+Keep the manager alive while you use its peripherals.
 
-### Key Features
-
-- **Swift Concurrency**: Use async/await instead of delegate callbacks
-- **Observable Properties**: Monitor BLE states and values with AsyncObservable
-- **SwiftUI Integration**: Easy to use with SwiftUI's state management
-- **Type Safety**: Strong typing for BLE operations and error handling
-- **Testing Support**: Works with CoreBluetoothMock for unit testing
-
-### Example Usage
-
-```swift
-// Initialize central manager
-let centralManager = CentralManager()
-
-// Wait for Bluetooth to power on
-await centralManager.start().first(where: { $0 == .poweredOn })
-
-// Scan for peripherals
-let peripheral = try await centralManager.scanForPeripherals(withServices: nil).first()
-
-// Connect to peripheral
-try await centralManager.connect(peripheral)
-
-// Discover services and characteristics
-let service = try await peripheral.discoverService(serviceUUID)
-let characteristic = try await peripheral.discoverCharacteristic(characteristicUUID, for: service)
-
-// Read and write characteristic values
-let data = try await peripheral.readValue(for: characteristic)
-try await peripheral.writeValueWithResponse(Data([0x01]), for: characteristic)
-```
-
-### Featured
-
-@Links(visualStyle: detailedGrid) {
-    - <doc:GettingStarted>
-}
+Start with <doc:GettingStarted> to find a device. For a complete scan, connection,
+and read with cleanup, see <doc:AsyncCoreBluetoothSample>.
 
 ## Topics
 
-### Essentials
+### Guides
 
 - <doc:GettingStarted>
-- <doc:AccessorySetupKit>
+- <doc:RootLanding>
+- <doc:AsyncCoreBluetoothSample>
+- <doc:AsyncObservable>
 - <doc:SwiftUIIntegration>
 - <doc:ErrorHandling>
+- <doc:AccessorySetupKit>
 
-### Core Components
+### Central and peripheral
 
 - ``CentralManager``
+- ``AdvertisementDataValue``
 - ``Peripheral``
+- ``PeripheralConnectionState``
+- ``PeripheralBLEState``
+
+### Services and attributes
+
 - ``Service``
 - ``Characteristic``
+- ``Descriptor``
 
-### Peripheral Management
-
-- ``CentralManager/scanForPeripherals(withServices:options:)``
-- ``CentralManager/connect(_:options:)``
-- ``CentralManager/cancelPeripheralConnection(_:)``
-- ``CentralManager/retrieveConnectedPeripherals(withServices:)``
-- ``CentralManager/retrievePeripherals(withIdentifiers:)``
-- ``CentralManager/retrievePeripheral(withIdentifier:)``
-
-### BLE State Management
-
-- ``CentralManager/bleState``
-- ``CentralManager/start()``
-
-### Services and Characteristics
-
-- ``Peripheral/discoverServices(_:)``
-- ``Peripheral/discoverService(_:)``
-- ``Peripheral/discoverCharacteristics(_:for:)``
-- ``Peripheral/discoverCharacteristic(_:for:)``
-- ``Peripheral/readValue(for:)``
-- ``Peripheral/writeValueWithResponse(_:for:)``
-- ``Peripheral/writeValueWithoutResponse(_:for:)``
-- ``Peripheral/setNotifyValue(_:for:)``
-
-### Observable Properties
-
-- ``CentralManager/peripheralsScanned``
-- ``Peripheral/connectionState``
-- ``Characteristic/value``
-- ``Characteristic/isNotifying``
-
-### Error Handling
+### Errors
 
 - ``CentralManagerError``
 - ``PeripheralConnectionError``
+- ``PeripheralOperationError``
 - ``ServiceError``
 - ``CharacteristicError``
+- ``AsyncCoreBluetoothError``
+
+### Tutorial
+
+- <doc:/tutorials/AsyncCoreBluetooth>

@@ -1,64 +1,71 @@
-@Tutorial(time: 30) {
-    @Intro(title: "Creating Central") {
-        This tutorial guides you through creating a Central to discover and connect to a Peripheral.
-        
-        @Image(source: creating-intro.png, alt: "ble")
+@Tutorial(time: 15) {
+  @Intro(title: "Find a device and display its signal strength") {
+    You'll build a central that looks for devices advertising the Battery Service
+    and a view that reads the connected device's signal strength. Add the
+    AsyncCoreBluetooth package and configure Bluetooth access in your app
+    before starting.
+
+    @Image(source: creating-intro.png, alt: "Creating a Bluetooth central")
+  }
+
+  @Section(title: "Find and connect to a device") {
+    @ContentAndMedia {
+      Keep one instance of DeviceFinder for the lifetime of this feature.
+      The feature owns its scan and connection.
+
+      @Image(source: ble-chapter1.png, alt: "A Bluetooth central and peripheral")
     }
 
-                
-    @Comment {
-        This is very incomplete, just here as a placeholder for later on.
-    } 
-    
-    @Section(title: "Create a Central") {
-        @ContentAndMedia {
-            Just setup the central.
-            
-            @Image(source: ble-chapter1.png, alt: "BLE")
-        }
-        
-        @Steps {
-            @Step {
-                Create a new Swift file named `ItDoesntMatter.swift`.
-                
-                @Code(name: "ItDoesntMatter.swift", file: 01-creating-code-01-01.swift) 
-            }    
-            
-            @Step {
-                Scan for peripheral.
-                
-                @Code(name: "ItDoesntMatter.swift", file: 01-creating-code-01-02.swift) 
-            }
+    @Steps {
+      @Step {
+        Create DeviceFinder.swift. Wait through temporary radio states and
+        return false if the app lacks permission or Bluetooth is unsupported.
 
-            now to connect 
-            
-            @Step {
-                Connect to peripheral.
-                
-                @Code(name: "ItDoesntMatter.swift", file: 01-creating-code-01-03.swift) 
-            }       
-        }
-        
+        @Code(name: "DeviceFinder.swift", file: 01-creating-code-01-01.swift)
+      }
+
+      @Step {
+        Filter advertisements for the Battery Service. Stop the scan when the
+        first device appears and check for cancellation before returning it.
+        Let the user cancel the task if no device is nearby.
+
+        @Code(name: "DeviceFinder.swift", file: 01-creating-code-01-02.swift)
+      }
+
+      @Step {
+        Connect through the same manager and wait for the connected state.
+        Call connectedBattery() from the feature's task. Handle an absent
+        device or a thrown error before presenting a connected device.
+
+        @Code(name: "DeviceFinder.swift", file: 01-creating-code-01-03.swift)
+      }
+    }
+  }
+
+  @Section(title: "Display the signal strength") {
+    @ContentAndMedia {
+      Core Bluetooth reports received signal strength in decibels relative
+      to one milliwatt (dBm). A less negative reading means a stronger signal.
+
+      @Image(source: ble-chapter1.png, alt: "Bluetooth signal between two devices")
     }
 
-    @Section(title: "SwiftUI") {
-        @ContentAndMedia {
-            Using this with SwiftUI
-            
-            @Image(source: ble-chapter1.png, alt: "BLE")
-        }
-        
-        @Steps {
-            @Step {
-                Check BLE Status
-                
-                @Code(name: "WhateverView.swift", file: 01-creating-code-02-01.swift) 
-            }   
-            @Step {
-                Scan for peripheral `WhateverView.swift`.
-                
-                @Code(name: "WhateverView.swift", file: 01-creating-code-02-02.swift) 
-            }   
-        }
+    @Steps {
+      @Step {
+        Create SignalView.swift. Pass the connected peripheral to SignalView.
+        Read the device name and connection state on the main actor.
+
+        @Code(name: "SignalView.swift", file: 01-creating-code-02-01.swift)
+      }
+
+      @Step {
+        Request a reading when the view appears. SwiftUI observes the cached
+        result. Show an error if the read fails and ignore cancellation when
+        the view disappears. When the feature ends, call disconnect(_:) on
+        the finder that owns this device.
+
+        @Code(name: "SignalView.swift", file: 01-creating-code-02-02.swift)
+      }
     }
+  }
 }

@@ -1,178 +1,88 @@
+import Foundation
 import Testing
 
 @testable import AsyncCoreBluetooth
 @testable @preconcurrency import CoreBluetoothMock
 
-@Suite(.serialized) struct NotifyCharacteristicTests {
-  var centralManager: CentralManager!
-
-  let mockPeripheralDelegate = MockPeripheral.Delegate()
-  lazy var mockPeripheral: CBMPeripheralSpec = MockPeripheral.makeDevice(
-    delegate: mockPeripheralDelegate,
-    isKnown: true
-  )
-
-  var peripheral: Peripheral!
-  var service: Service!
-  var characteristic: Characteristic!
-  init() async throws {
-    CBMCentralManagerMock.simulateInitialState(.poweredOff)
-    CBMCentralManagerMock.simulatePeripherals([mockPeripheral])
-    CBMCentralManagerMock.simulateInitialState(.poweredOn)
-
-    centralManager = CentralManager(forceMock: true)
-    _ = await centralManager.start().first(where: { $0 == .poweredOn })
-
-    peripheral = await centralManager.retrievePeripherals(withIdentifiers: [
-      mockPeripheral.identifier
-    ])[0]
-    _ = await centralManager.connect(peripheral).first(where: { $0 == .connected })
-
-    let services = try await peripheral.discoverServices([MockPeripheral.UUIDs.Device.service])
-    guard let service = services[MockPeripheral.UUIDs.Device.service] else {
-      Issue.record("couldn't get device")
-      return
+extension BluetoothTests {
+  struct NotifyCharacteristicTests {
+    @Test("Notification state follows confirmations")
+    func toggle() async throws {
+      let connection = try await TestConnection()
+      let device = connection.device
+      let source = connection.characteristic
+      #expect(await source.isNotifying.current == false)
+      let enabled = try await device.setNotifyValue(true, for: source)
+      #expect(enabled)
+      #expect(await source.isNotifying.current)
+      let disabled = try await device.setNotifyValue(false, for: source)
+      #expect(!disabled)
+      #expect(!(await source.isNotifying.current))
     }
-    self.service = service
 
-    let characteristics = try await peripheral.discoverCharacteristics(
-      [MockPeripheral.UUIDs.Device.characteristic],
-      for: service
+    @Test(
+      "The value stream forwards successful callbacks with or without a subscription",
+      arguments: [false, true]
     )
-    guard let characteristic = characteristics[MockPeripheral.UUIDs.Device.characteristic] else {
-      Issue.record("couldn't get characteristic")
-      return
+    func receiveValue(notifying: Bool) async throws {
+      let connection = try await TestConnection()
+      let source = connection.characteristic
+      if notifying { _ = try await connection.device.setNotifyValue(true, for: source) }
+      let stream = await source.value.stream
+      let expected = Data([0x41, 0x42])
+      try await emit([expected], to: connection)
+      let first = await stream.first(where: { _ in true })
+      #expect(first == expected)
+      #expect(await source.value.current == expected)
     }
-    self.characteristic = characteristic
-  }
 
-  @Test(
-    "Set notify true and false sets isNotifying true and false on the characteristic"
-  )
-  func test_setNotifyTrueAndFalse_setsIsNotifyingTrueAndFalse() async throws {
+    @Test("Callbacks preserve payload, ordering and duplicates while the executor is busy")
+    func burst() async throws {
+      let connection = try await TestConnection()
+      let source = connection.characteristic
+      _ = try await connection.device.setNotifyValue(true, for: source)
+      try await emit([Data([66])], to: connection)
+      let trace = [1, 1, 2, 3, 3, 1, 2, 4, 4, 4, 3, 2, 2, 1, 5, 6, 6, 5, 7, 7]
+        .map { Data([UInt8($0)]) }
+      let values = await source.value.stream
+      try await emit(trace, to: connection)
+      var cached = [Data]()
+      for await value in values.prefix(trace.count + 1) { cached.append(value) }
+      #expect(cached == [Data([66])] + trace)
+      #expect(await source.value.current == trace.last)
+    }
 
-    #expect(await characteristic.isNotifying.raw == false)
-    let isNotifying = try await peripheral.setNotifyValue(true, for: characteristic)
-    #expect(isNotifying == true)
-    #expect(await characteristic.isNotifying.raw == true)
+    @Test("An error preserves the previous value and the next success clears the error")
+    func recover() async throws {
+      let connection = try await TestConnection()
+      let source = connection.characteristic
+      _ = try await connection.device.setNotifyValue(true, for: source)
+      let good = Data([7])
+      try await emit([good], to: connection)
+      let errors = await source.error.stream
+      try await emit([Data([99])], to: connection, error: CharacteristicError.unableToFindCharacteristics)
+      let issue = await errors.dropFirst().first(where: { _ in true })
+      #expect(issue as? CharacteristicError == .unableToFindCharacteristics)
+      #expect(await source.value.current == good)
+      try await emit([Data()], to: connection)
+      #expect(await source.value.current == Data())
+      #expect(await source.error.current == nil)
+    }
 
-    let isNotifying2 = try await peripheral.setNotifyValue(false, for: characteristic)
-    #expect(isNotifying2 == false)
-    #expect(await characteristic.isNotifying.raw == false)
-  }
-
-  @Test("recieves the new value on the characteristic")
-  func test_recievesNewValueOnCharacteristic() async throws {
-    let peripheral = self.peripheral!
-    let characteristic = self.characteristic!
-    let cbPeripheral = await peripheral.cbPeripheral
-    let cbCharacteristic = await characteristic.characteristic
-
-    cbCharacteristic.value = "test".data(using: .utf8)
-    await peripheral.peripheral(
-      cbPeripheral,
-      didUpdateValueFor: characteristic.characteristic,
-      error: nil
-    )
-
-    #expect(await characteristic.value.raw == "test".data(using: .utf8))
-  }
-
-  @Test("recieves the new value when notifying is enabled", .timeLimit(.minutes(1)))
-  @available(iOS 17.0, macOS 15.0, tvOS 17.0, watchOS 10.0, *)
-  func test_recievesNewValueWhenNotifyingIsEnabled() async throws {
-    let peripheral = self.peripheral!
-    let characteristic = self.characteristic!
-    let cbPeripheral = await peripheral.cbPeripheral
-    let cbCharacteristic = await characteristic.characteristic
-
-    cbCharacteristic.value = "test".data(using: .utf8)
-
-    try await peripheral.setNotifyValue(true, for: characteristic)
-
-    let stream = await characteristic.value.stream
-
-    var called = false
-    Task {
-      // drop the initial value
-      for await value in stream {
-        #expect(value == "test".data(using: .utf8))
-        called = true
+    // Use the real delegate boundary, including synchronous value capture. Keeping
+    // the whole burst in one invocation prevents a later actor read from succeeding by chance.
+    private func emit(_ trace: [Data], to connection: TestConnection, error: Error? = nil) async throws {
+      let raw = await connection.characteristic.characteristic
+      let sent = await connection.device.withCBPeripheral { @Sendable device in
+        guard let delegate = device.delegate else { return false }
+        for bytes in trace {
+          raw.value = bytes
+          delegate.peripheral(device, didUpdateValueFor: raw, error: error)
+        }
+        return true
       }
+      try #require(sent)
+      await connection.device.flushCallbacks()
     }
-
-    try await Task.sleep(nanoseconds: 1_000_000)
-
-    await peripheral.peripheral(
-      cbPeripheral,
-      didUpdateValueFor: characteristic.characteristic,
-      error: nil
-    )
-
-    // give time for the stream to receive the new value
-    try await Task.sleep(nanoseconds: 1_000_000)
-    #expect(called == true)
   }
-
-  @Test("recieves the new error", .timeLimit(.minutes(1)))
-  @available(iOS 17.0, macOS 15.0, tvOS 17.0, watchOS 10.0, *)
-  func test_recievesNewError() async throws {
-    let peripheral = self.peripheral!
-    let characteristic = self.characteristic!
-    let cbPeripheral = await peripheral.cbPeripheral
-    let cbCharacteristic = await characteristic.characteristic
-
-    cbCharacteristic.value = "test".data(using: .utf8)
-
-    try await peripheral.setNotifyValue(true, for: characteristic)
-
-    let stream = await characteristic.error.stream
-
-    var called = false
-    Task {
-      for await error in stream.dropFirst() {
-        #expect(error as? CharacteristicError == CharacteristicError.unableToFindCharacteristics)
-        called = true
-      }
-    }
-
-    try await Task.sleep(nanoseconds: 1_000_000)
-
-    await peripheral.peripheral(cbPeripheral, didUpdateValueFor: characteristic.characteristic, error: CharacteristicError.unableToFindCharacteristics)
-
-    // give time for the stream to receive the new value
-    try await Task.sleep(nanoseconds: 1_000_000)
-    #expect(called == true)
-  }
-
-  @Test("still recieves new value when notifying is disabled. notify disabled is for BLE communication, not for internal values", .timeLimit(.minutes(1)))
-  func test_recievesNoNewValueWhenNotifyingIsDisabled() async throws {
-    let peripheral = self.peripheral!
-    let characteristic = self.characteristic!
-    let cbPeripheral = await peripheral.cbPeripheral
-    let cbCharacteristic = await characteristic.characteristic
-
-    cbCharacteristic.value = "test".data(using: .utf8)
-    // ensure an anitial value and not nil
-    await peripheral.peripheral(cbPeripheral, didUpdateValueFor: characteristic.characteristic, error: nil)
-
-    let stream = await characteristic.value.stream
-
-    var called = false
-    Task {
-      // drop the initial value
-      for await _ in stream.dropFirst() {
-        called = true
-      }
-    }
-
-    try await Task.sleep(nanoseconds: 1_000_000)
-
-    await peripheral.peripheral(cbPeripheral, didUpdateValueFor: characteristic.characteristic, error: nil)
-
-    // give time for the stream to receive the new value
-    try await Task.sleep(nanoseconds: 1_000_000)
-    #expect(called == true)
-  }
-
 }
