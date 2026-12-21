@@ -19,9 +19,9 @@ final class BluetoothStorage<Stored: Sendable, Element: Sendable>: Sendable {
   @MainActor @Observable
   fileprivate final class Display {
     var revision: UInt64 = 0
-  }
 
-  @MainActor private lazy var display = Display()
+    nonisolated init() {}
+  }
 
   // An observable read requests one invalidation. The view's next read
   // renews that request. After the last read at most one task remains.
@@ -31,6 +31,7 @@ final class BluetoothStorage<Stored: Sendable, Element: Sendable>: Sendable {
 
   private struct State: Sendable {
     var value: Stored
+    var display: Display?
     var refresh = Refresh.idle
     var listeners: [UUID: Listener] = [:]
   }
@@ -60,13 +61,18 @@ final class BluetoothStorage<Stored: Sendable, Element: Sendable>: Sendable {
   var current: Stored { storage.withLock { $0.value } }
 
   @MainActor var observable: Stored {
-    _ = display.revision
-    return storage.withLock { state in
+    let (value, display) = storage.withLock { state in
+      let display = state.display ?? Display()
+      if state.display == nil { state.display = display }
       // A queued invalidation still covers this read. Otherwise arm the
       // next update and sample its predecessor in the same critical section.
       if state.refresh == .idle { state.refresh = .armed }
-      return state.value
+      return (state.value, display)
     }
+    // Register outside the lock. The queued refresh also runs on MainActor,
+    // so it cannot interrupt this synchronous read.
+    _ = display.revision
+    return value
   }
 
   var stream: StreamOf<Element> {
@@ -89,12 +95,12 @@ final class BluetoothStorage<Stored: Sendable, Element: Sendable>: Sendable {
   }
 
   func update(_ value: Stored) {
-    let (previous, listeners, refresh) = storage.withLock { state in
+    let (previous, listeners, display) = storage.withLock { state in
       let previous = state.value
       state.value = value
-      let refresh = state.refresh == .armed
-      if refresh { state.refresh = .pending }
-      return (previous, state.listeners, refresh)
+      let display = state.refresh == .armed ? state.display : nil
+      if display != nil { state.refresh = .pending }
+      return (previous, state.listeners, display)
     }
     // A user-supplied error can read this state from its deinitializer.
     // Release the old payload after publishing, outside the nonrecursive lock.
@@ -102,7 +108,7 @@ final class BluetoothStorage<Stored: Sendable, Element: Sendable>: Sendable {
     if !listeners.isEmpty, let element = element(value) {
       for listener in listeners.values { listener.yield(element) }
     }
-    if refresh {
+    if let display {
       Task { @MainActor [weak self] in
         guard let self else { return }
         // An onChange handler can re-read synchronously. Reset first and
