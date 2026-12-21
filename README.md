@@ -1,6 +1,6 @@
 # AsyncCoreBluetooth
 
-**Release candidate** · The versioned installation instructions below apply after 2.0.0 ships. CI tests unpublished dependencies using temporary local tags on the runner. Cloning this branch alone requires those dependencies to have been released.
+**Release candidate** · The versioned installation instructions below apply after 2.0.0 ships. To test this branch before then, clone [AsyncObservable 2.x](https://github.com/meech-ward/AsyncObservable/tree/release/2.x) into a sibling directory named `AsyncObservable`. In a temporary copy of this checkout, replace the AsyncObservable dependency in `Package.swift` with `.package(path: "../AsyncObservable")`. Keep the trailing comma and run `swift test -c release -j 2` with Xcode selected. CI uses temporary tags on the runner to test the version requirements.
 
 Use Apple's Core Bluetooth central role from Swift 6.4. Await a connection or a read, observe the latest value in a view, or iterate packets as they arrive. The library serializes Core Bluetooth calls and callbacks on `BluetoothActor`. You choose where to process the data.
 
@@ -50,7 +50,7 @@ func recordHeartRate(save: @Sendable (Data) async throws -> Void) async throws {
 
 Call `try await recordHeartRate { packet in print(packet.count) }` from a task you can cancel. This function owns a dedicated central and keeps it alive until recording ends. The scan can wait indefinitely.
 
-In a multi-window app, create one central above the windows. Read `central.bleState.tracked` in a view to distinguish powered off, unauthorized and unsupported states. Ending one loop releases that reader. To end the shared connection, its owner calls `try await central.requestDisconnection(from: device)`. See the [heart rate decoder](Examples/HeartRate.swift) and [workout model](Examples/Workout/WorkoutModel.swift) for separate recording and display lifetimes.
+In a multi-window app, create one central above the windows. [Nearby’s ApplicationSession](https://github.com/meech-ward/AsyncCoreBluetoothExample/blob/release/2.x/Sources/NearbyScreens/ApplicationSession.swift) creates it once from a shared task. Read `central.bleState.tracked` in a view to distinguish powered off, unauthorized and unsupported states. Ending one loop releases that reader. To end the shared connection, its owner calls `try await central.requestDisconnection(from: device)`. See the [heart rate decoder](Examples/HeartRate.swift) and [workout model](Examples/Workout/WorkoutModel.swift) for separate recording and display lifetimes.
 
 ## Package and host app
 
@@ -137,7 +137,7 @@ Omit options to join an existing attempt with its current settings. Explicit `Co
 
 A connection belongs to one session. A disconnect can interrupt any command. After reconnecting, rediscover services and characteristics with the new connection. Commands are never replayed.
 
-The `notifications(for:in:)` loop follows a **system reconnect**, rediscovers the characteristic and resumes delivery. A terminal disconnect ends the loop, throwing if there was an error. A later manual connection needs a new loop. Use device sequence numbers to detect missed measurements during an outage.
+The `notifications(for:in:)` loop follows a **system reconnect**, rediscovers the characteristic and resumes delivery. A terminal disconnect ends the loop, throwing if there was an error. Powering off Bluetooth ends the session even with `autoReconnect`. Wait for `.poweredOn`, retrieve or rediscover the peripheral, connect again and start a new loop. A later manual connection also needs a new loop. Use device sequence numbers to detect missed measurements during an outage.
 
 ## Notifications and command replies
 
@@ -153,7 +153,7 @@ try await connection.setNotifyValue(true, for: characteristic)
 try await connection.writeValueWithResponse(command, for: control)
 ```
 
-Match a response in `replies` to the command using the device protocol. The manual owner also disables the switch when finished. `packets()` registers immediately and includes successful reads. Core Bluetooth shares one callback for reads and notifications, so a read on a notifying characteristic throws `.readWhileNotifying`.
+Match a response in `replies` to the command using the device protocol. The manual owner also disables the switch when finished. `packets()` registers immediately and includes successful reads. Core Bluetooth shares one callback for reads and notifications, so a read on a notifying characteristic throws `.readWhileNotifying`. In the other direction, starting managed notifications while a read is outstanding can fail with `.readInProgress`. Finish the read before subscribing.
 
 A manual reader belongs to one characteristic on one link. After the accepted packets drain, a clean local disconnect ends the loop. A dropped link throws its Core Bluetooth error, or `PeripheralConnectionError.disconnectedWhileWorking` when no reason is available. Service invalidation and new readers on expired handles throw `PeripheralOperationError.invalidated`. A system reconnect needs a new handle and a new manual reader. Use `notifications(for:in:)` if you want that recovery handled for you.
 

@@ -26,7 +26,9 @@ The 0.3.3 manifest uses Swift tools 6.0, iOS 17, macOS 14, watchOS 10, tvOS 17 a
 
 **Check dependencies before updating.** The 0.3.3 tag follows the `main` branches of AsyncObservable and IOS-CoreBluetooth-Mock. The tag alone cannot lock those APIs. Preserve a working app's `Package.resolved` and the revisions it records. Do not update the old Bluetooth package's AsyncObservable branch to the new API. For an app staying on 0.3.3, verify a clean build from the known working revisions before making any other dependency changes.
 
-The 2.0.0 graph uses version requirements for AsyncObservable 2.x and Swift Collections from 1.1.4. It removes CoreBluetoothMock. Upgrade direct uses of the old AsyncObservable API in the same dependency graph, or remove those imports if you only consume Bluetooth state. The product name stays `AsyncCoreBluetooth`. [Installation](README.md#package-and-host-app)
+The 2.0.0 graph uses version requirements for AsyncObservable 2.x and Swift Collections from 1.1.4. It removes CoreBluetoothMock. The 1.x simulator automatically used the mock. In 2.x the simulator builds the native code without providing that simulated radio. Use app-owned sample values for previews and screen tests. Test the Bluetooth link on a physical device.
+
+Upgrade direct uses of the old AsyncObservable API in the same dependency graph, or remove those imports if you only consume Bluetooth state. The product name stays `AsyncCoreBluetooth`. [Installation](README.md#package-and-host-app)
 
 ## Lookup requires a ready manager
 
