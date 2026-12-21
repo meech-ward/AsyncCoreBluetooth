@@ -14,12 +14,50 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Check the selected Xcode and Swift compiler
         run: |
           xcodebuild -version
           xcrun swift --version | tee "$RUNNER_TEMP/compiler.txt"
           grep -F "Swift version 6.4" "$RUNNER_TEMP/compiler.txt"
+      - name: Stage unpublished dependencies on this runner only
+        if: github.ref == 'refs/heads/release/2.x' || github.base_ref == 'release/2.x'
+        run: |
+          set -euo pipefail
+          preview() {
+            local name=$1 revision=$2 index=$3
+            local url="https://github.com/meech-ward/$name.git"
+            local mirror="$RUNNER_TEMP/$name.git"
+            git clone --bare --no-tags --single-branch --branch release/2.x "$url" "$mirror"
+            git -C "$mirror" remote remove origin
+            test "$(git -C "$mirror" rev-parse HEAD)" = "$revision"
+            git -C "$mirror" tag 2.0.0 "$revision"
+            {
+              echo "GIT_CONFIG_KEY_$index=url.file://$mirror.insteadOf"
+              echo "GIT_CONFIG_VALUE_$index=$url"
+            } >> "$GITHUB_ENV"
+          }
+          preview AsyncObservable d4a9dda21083a9092e69b1c1f328be8296bb927d 0
+          echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
       - run: swift format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests Examples
       - run: swift test
       - run: swift build --target AsyncCoreBluetoothInterop
       - run: swift build --package-path Examples
+      - name: Verify the exact dependency commits
+        if: github.ref == 'refs/heads/release/2.x' || github.base_ref == 'release/2.x'
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          expected = {
+              "AsyncObservable": "d4a9dda21083a9092e69b1c1f328be8296bb927d",
+          }
+          for lock in ['Package.resolved', 'Examples/Package.resolved']:
+              pins = {p["identity"]: p for p in json.loads(Path(lock).read_text())["pins"]}
+              for name, sha in expected.items():
+                  pin = pins[name.lower()]
+                  if pin["location"] != f"https://github.com/meech-ward/{name}.git" or pin["state"] != {"version": "2.0.0", "revision": sha}:
+                      raise SystemExit(f"Unexpected dependency in {lock}: {pin}")
+                  print(lock, name, sha)
+          PY

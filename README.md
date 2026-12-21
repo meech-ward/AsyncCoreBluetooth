@@ -1,5 +1,7 @@
 # AsyncCoreBluetooth
 
+**Release candidate** · The versioned installation instructions below apply after 2.0.0 ships. CI tests unpublished dependencies using temporary local tags on the runner. Cloning this branch alone requires those dependencies to have been released.
+
 Use Apple's Core Bluetooth central role from Swift 6.4. Await a connection or a read, observe the latest value in a view, or iterate packets as they arrive. The library serializes Core Bluetooth calls and callbacks on `BluetoothActor`. You choose where to process the data.
 
 **Swift 6.4 · 2.0** · [Migrating from 0.x or 1.x](MIGRATION.md) · [Changes](CHANGELOG.md) · [Examples](Examples/)
