@@ -1,133 +1,89 @@
-import AsyncObservable
+internal import AsyncObservable
 import CoreBluetooth
-import CoreBluetoothMock
+import os
 
-/// `Service` objects represent services of a remote peripheral. Services are either primary or secondary and
-/// may contain multiple characteristics or included services (references to other services).
+/// One instance of a Bluetooth service in a peripheral's current connection.
 ///
-/// A Bluetooth peripheral organizes its functionality into services, each representing a specific
-/// feature or capability of the device. For example, a heart rate monitor peripheral might have a
-/// Heart Rate Service, Battery Service, and Device Information Service.
-///
-/// You don't create Service objects directly. Instead, they are discovered through the Peripheral's
-/// discoverServices method. Once you have a Service object, you can discover its characteristics
-/// to interact with specific functionality.
-///
-/// Example Usage:
-/// ```swift
-/// do {
-///   // Discover services
-///   let services = try await peripheral.discoverServices(nil)
-///   
-///   // Find a specific service
-///   let heartRateServiceUUID = CBUUID(string: "180D")
-///   if let heartRateService = services[heartRateServiceUUID] {
-///     print("Found heart rate service")
-///     
-///     // Discover characteristics for this service
-///     let characteristics = try await peripheral.discoverCharacteristics(nil, for: heartRateService)
-///     
-///     // Process the characteristics
-///     for (uuid, characteristic) in characteristics {
-///       print("Found characteristic: \(uuid)")
-///     }
-///   }
-/// } catch {
-///   print("Error: \(error)")
-/// }
-/// ```
-public actor Service: Identifiable {
+/// Discover a service with ``Peripheral/Connection/discoverService(_:)``. Use its
+/// ``characteristics`` and ``includedServices`` collections to keep distinct
+/// instances of the same UUID. Rediscovery of the same live instance preserves
+/// the handle. Discover the service again after invalidation or reconnection.
+@BluetoothActor public final class Service: Identifiable {
+  /// The Bluetooth type of the service. Several services can have the same type.
+  public nonisolated let uuid: BluetoothUUID
 
-  /// The characteristics discovered for this service.
-  ///
-  /// This property is an AsyncObservable that will update when characteristics are discovered.
-  /// The value is nil until characteristics have been discovered using the peripheral's 
-  /// `discoverCharacteristics(_:for:)` method.
-  ///
-  /// Example Usage:
-  /// ```swift
-  /// Task {
-  ///   for await characteristics in service.characteristics {
-  ///     if let characteristics = characteristics {
-  ///       print("Discovered \(characteristics.count) characteristics")
-  ///       for characteristic in characteristics {
-  ///         print("Characteristic: \(characteristic.uuid)")
-  ///       }
-  ///     }
-  ///   }
-  /// }
-  /// ```
-  @MainActor
-  internal let _characteristics: AsyncObservable<[Characteristic]?> = .init(nil)
-  @MainActor
-  public var characteristics: some AsyncObservableReadOnly<[Characteristic]?> { _characteristics }
-  // public let identifier: UUID
-  
-  /// The UUID that identifies the service.
-  ///
-  /// Standard Bluetooth services have well-known UUIDs defined by the Bluetooth SIG,
-  /// while custom services have UUIDs defined by the peripheral's manufacturer.
-  /// You can use this UUID to identify the purpose of the service.
-  ///
-  /// Example:
-  /// ```swift
-  /// if service.uuid == CBUUID(string: "180D") {
-  ///   print("This is a heart rate service")
-  /// } else if service.uuid == CBUUID(string: "180F") {
-  ///   print("This is a battery service")
-  /// }
-  /// ```
-  @MainActor
-  public let uuid: CBMUUID
-  
-  /// The type of the service (primary or secondary).
-  ///
-  /// Primary services represent the main functionality of a peripheral.
-  /// Secondary services are only meaningful in the context of other services
-  /// and are typically referenced by primary services.
-  ///
-  /// Example:
-  /// ```swift
-  /// if service.isPrimary {
-  ///   print("This is a primary service")
-  /// } else {
-  ///   print("This is a secondary service")
-  /// }
-  /// ```
-  @MainActor
-  public let isPrimary: Bool
-
-  /// The underlying CoreBluetooth service object.
-  ///
-  /// This provides direct access to the CoreBluetooth service if needed.
-  /// Typically, you should use the properties and methods provided by the Service actor
-  /// instead of accessing this property directly.
-  let service: CBMService
-
-  /// Updates the characteristics discovered for this service.
-  ///
-  /// This method is called internally when characteristics are discovered.
-  /// - Parameter characteristics: An array of discovered Characteristic objects.
-  func setCharacteristics(_ characteristics: [Characteristic]) {
-    _characteristics.update(characteristics)
-  }
-  // var includedServices: [CBMService]?
+  /// Whether the service provides primary functionality.
+  public nonisolated let isPrimary: Bool
 
   /// The peripheral this service belongs to.
-  ///
-  /// This property provides access to the parent peripheral of this service.
-  /// It's a weak reference to avoid reference cycles.
   public internal(set) weak var peripheral: Peripheral?
 
-  /// Initialize a new Service.
+  /// The characteristics discovered so far, or nil before discovery or after invalidation.
+  public nonisolated let characteristics: BluetoothState<[Characteristic]?>
+
+  /// The services referenced by this service, or nil before discovery or after invalidation.
   ///
-  /// This initializer is internal and should not be called directly.
-  /// Services are created automatically during the discovery process.
-  init(service: CBMService, peripheral: Peripheral?) async {
-    // self.identifier = UUID()
-    self.uuid = service.uuid
+  /// Call ``Peripheral/Connection/discoverIncludedServices(_:for:)`` to populate this list.
+  public nonisolated let includedServices: BluetoothState<[Service]?>
+
+  /// Whether this handle belongs to a live service.
+  public nonisolated var isValid: Bool { validity.withLock { $0 } }
+
+  let service: CBService
+  private let validity = OSAllocatedUnfairLock(initialState: true)
+
+  private init(
+    service: CBService,
+    peripheral: Peripheral?,
+    characteristics: BluetoothState<[Characteristic]?>,
+    includedServices: BluetoothState<[Service]?>
+  ) {
+    self.uuid = BluetoothUUID(service.uuid)
     self.isPrimary = service.isPrimary
     self.service = service
     self.peripheral = peripheral
+    self.characteristics = characteristics
+    self.includedServices = includedServices
+  }
+
+  // Peripheral is the only writer. Apply a whole callback without suspending
+  // between updating the cache and resuming the caller.
+  nonisolated var currentCharacteristics: [Characteristic] { characteristics.current ?? [] }
+  nonisolated var currentIncludedServices: [Service] { includedServices.current ?? [] }
+
+  // Non-Sendable. Kept only in the owning peripheral's registry.
+  // The public handle never retains this record.
+  final class Publication {
+    let handle: Service
+    private let _characteristics = Writer<[Characteristic]?>(nil)
+    private let _includedServices = Writer<[Service]?>(nil)
+
+    @BluetoothActor init(service: CBService, peripheral: Peripheral?) {
+      handle = Service(
+        service: service,
+        peripheral: peripheral,
+        characteristics: BluetoothState(_characteristics.feed),
+        includedServices: BluetoothState(_includedServices.feed)
+      )
+    }
+
+    deinit { invalidate(PeripheralOperationError.invalidated) }
+
+    func setCharacteristics(_ characteristics: [Characteristic]) {
+      guard handle.isValid else { return }
+      _characteristics.send(characteristics)
+    }
+
+    func setIncludedServices(_ services: [Service]) {
+      guard handle.isValid else { return }
+      _includedServices.send(services)
+    }
+
+    func invalidate(_: any Error) {
+      guard handle.isValid else { return }
+      handle.validity.withLock { $0 = false }
+      _characteristics.send(nil)
+      _includedServices.send(nil)
+    }
   }
 }

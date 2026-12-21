@@ -1,413 +1,197 @@
-# Async Core Bluetooth
+# AsyncCoreBluetooth
 
-![Build and Test](https://github.com/meech-ward/AsyncCoreBluetooth/actions/workflows/build.yml/badge.svg)
+Use Apple's Core Bluetooth central role from Swift 6.4. Await a connection or a read, observe the latest value in a view, or iterate packets as they arrive. The library serializes Core Bluetooth calls and callbacks on `BluetoothActor`. You choose where to process the data.
 
-[![](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmeech-ward%2FAsyncCoreBluetooth%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/meech-ward/AsyncCoreBluetooth)
+**Swift 6.4 · 2.0** · [Migrating from 0.x or 1.x](MIGRATION.md) · [Changes](CHANGELOG.md) · [Examples](Examples/)
 
-[![](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmeech-ward%2FAsyncCoreBluetooth%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/meech-ward/AsyncCoreBluetooth)
+## Read a heart rate monitor
 
-This library is a Swift 6 wrapper around [CoreBluetooth](https://developer.apple.com/documentation/corebluetooth) and [CoreBluetoothMock](https://github.com/NordicSemiconductor/IOS-CoreBluetooth-Mock) that allows you to write your core bluetooth code using swift concurrency. It also plays nice with SwiftUI.
-
-The main classes are:
-
-- `CentralManager` which wraps `CBCentralManager` and `CBMCentralManager`. It's very similiar to `CBCentralManager` but it's methods are all `async` and it provides a state property`@Observable` properties.
-- `Peripheral` which wraps `CBPeripheral` and `CBMPeripheral`. It's very similiar to `CBPeripheral` but it's methods are all `async` and it provides a state property with `@Observable` properties.
-
-If you know the CoreBluetooth API you should be able to use this library without any issues.
-
-## Limitations
-
-This library only supports the central role, it does not support the peripheral role. That means you can only use this library to scan for and connect to peripherals, you cannot use it to advertise or act as a peripheral. That feature may be added in the future, but is not a high priority since using an apple device as a peripheral device is not very common.
-
-It's also in the early stages of development, so here are things that are not yet implemented:
-
-- write for descriptors (write for characteristics is supported)
-- read for descriptors (read for characteristics is supported)
-- `centralManager(_: CBMCentralManager, willRestoreState dict: [String: Any])`
-- `centralManager(_: CBMCentralManager, connectionEventDidOccur event: CBMConnectionEvent, for cbPeripheral: CBMPeripheral)`
-- `centralManager(_: CBMCentralManager, didUpdateANCSAuthorizationFor cbPeripheral: CBMPeripheral)`
-- `centralManager(_: CBMCentralManager, didDisconnectPeripheral peripheral: CBMPeripheral, timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?)`
-- `peripheral(_: CBMPeripheral, didModifyServices invalidatedServices: [CBMService])`
-- `peripheral(_: CBMPeripheral, didDiscoverIncludedServicesFor service: CBMService, error: Error?)`
-- `peripheral(_: CBMPeripheral, didUpdateNotificationStateFor characteristic: CBMCharacteristic, error: Error?)`
-- `peripheral(_: CBMPeripheral, didDiscoverDescriptorsFor characteristic: CBMCharacteristic, error: Error?)`
-- `peripheral(_: CBMPeripheral, didUpdateValueFor descriptor: CBMDescriptor, error: Error?)`
-- `peripheral(_: CBMPeripheral, didWriteValueFor descriptor: CBMDescriptor, error: Error?)`
-
-so the bare minimum is working fine, but the rest is still to come.
-
-## Core Bluetooth
-
-* https://developer.apple.com/documentation/corebluetooth
-* https://punchthrough.com/core-bluetooth-basics/
-
-## Swift Package Manager
-
-Add AsyncCoreBluetooth as a dependency to your `Package.swift`:
-
-```swift
-dependencies: [
-    .package(url: "https://github.com/meech-ward/AsyncCoreBluetooth.git", from: "0.1.0")
-]
-```
-
-Then add it to your target's dependencies:
-
-```swift
-targets: [
-    .target(
-        name: "YourTarget",
-        dependencies: ["AsyncCoreBluetooth"]),
-]
-```
-
-## Examples
-
-Documentation is a little lacking right now. Check the Examples in the examples folder for more complete examples.
-
-Here are some snippets:
-
-## AsyncObservable
-
-This library uses the [AsyncObservable](https://github.com/meech-ward/AsyncObservable) library to provide observable properties. 
-
-This means that properties that might change over time can easily be observed. For example:
-
-```swift
-// the current connection state of the peripheral (.connected, .disconnected, .connecting, .disconnecting, .failedToConnect)
-peripheral.connectionState.current 
-
-// the connection state observed over time as an AsyncStream
-for await state in peripheral.connectionState.stream { 
-  //...
-}
-
-// the connection state observed over time as an @Observable
-// so you can use it in SwiftUI
-switch peripheral.connectionState.observable {
-  case .disconnected:
-    Text("disconnected")
-  //...
-}
-```
-
-So you'll see `.current`, `.stream`, and `.observable` a lot.
-
-## Initializing The Central Manager
-
-Setup the central manager and check the current ble state by calling `start()` or `startStream()`. They do the same thing, but `startStream()` returns an `AsyncStream` that you can use to listen for changes to the ble state.
+This example finds the first device advertising the heart rate service, stops its scan, connects and receives raw measurements. In an app with several monitors, let the user pick a device. Keep one central alive for as long as you use its devices.
 
 ```swift
 import AsyncCoreBluetooth
+import CoreBluetooth
+import Foundation
 
-let centralManager = CentralManager()
+@BluetoothActor
+func firstDevice(advertising service: BluetoothUUID, using central: CentralManager) async throws -> Peripheral? {
+  for await state in central.start().latestValues {
+    try Task.checkCancellation()
+    if state == .unknown || state == .resetting { continue }
+    guard state == .poweredOn else { throw CentralManagerError.notPoweredOn }
 
-for await bleState in await centralManager.start() {
-  switch bleState {
-    case .unknown:
-      print("Unkown")
-    case .resetting:
-      print("Resetting")
-    case .unsupported:
-      print("Unsupported")
-    case .unauthorized:
-      print("Unauthorized")
-    case .poweredOff:
-      print("Powered Off")
-    case .poweredOn:
-      print("Powered On, ready to scan")
+    let scan = try central.scanForAdvertisements(withServices: [service])
+    defer { scan.stop() }
+    for try await report in scan {
+      try Task.checkCancellation()
+      return report.peripheral
+    }
+    break
+  }
+  try Task.checkCancellation()
+  return nil
+}
+
+func recordHeartRate(save: @Sendable (Data) async throws -> Void) async throws {
+  let central = await CentralManager()
+  defer { withExtendedLifetime(central) {} }
+  let service = BluetoothUUID(assignedNumber: 0x180D)
+  let measurement = BluetoothUUID(assignedNumber: 0x2A37)
+  guard let device = try await firstDevice(advertising: service, using: central) else { return }
+
+  _ = try await central.connect(device, options: .init(autoReconnect: true))
+  for try await packet in device.notifications(for: measurement, in: service) {
+    try await save(packet)
   }
 }
 ```
 
-The current state stream is always available as an `AsyncObservable` through `.bleState`
+Call `try await recordHeartRate { packet in print(packet.count) }` from a task you can cancel. This function owns a dedicated central and keeps it alive until recording ends. The scan can wait indefinitely.
 
-```swift
-// async stream
-for await bleState in await centralManager.bleState.stream {
-  //...
-}
-```
+In a multi-window app, create one central above the windows. Read `central.bleState.tracked` in a view to distinguish powered off, unauthorized and unsupported states. Ending one loop releases that reader. To end the shared connection, its owner calls `try await central.requestDisconnection(from: device)`. See the [heart rate decoder](Examples/HeartRate.swift) and [workout model](Examples/Workout/WorkoutModel.swift) for separate recording and display lifetimes.
 
-Or `.observable` to make it easy to use with SwiftUI:
+## Package and host app
+
+The [manifest](Package.swift) requires Swift 6.4 and declares iOS 18, macOS 15, watchOS 11, tvOS 18 and visionOS 2. The package uses AsyncObservable and AsyncEvents internally. Clients can use the Bluetooth API with just `import AsyncCoreBluetooth` and the SDK modules they reference.
+
+We compiled and linked clients for all five Apple targets with Xcode 27.1. Physical radio tests used a Mac, an iPhone Air and an ESP32-C6 peripheral. Verify Bluetooth behavior on the oldest OS and hardware you support.
+
+For the tagged release, add `.package(url: "https://github.com/meech-ward/AsyncCoreBluetooth.git", from: "2.0.0")` to your package dependencies and `.product(name: "AsyncCoreBluetooth", package: "AsyncCoreBluetooth")` to the consuming target.
+
+The Bluetooth package uses the plain state and event products. Add the optional `Macros` trait to your own AsyncObservable dependency if you want to declare publishers using `@StateFeed` or `@Events`.
+
+Add `NSBluetoothAlwaysUsageDescription` to the host app with a reason your users will recognize. For a sandboxed Mac app, enable Bluetooth hardware access. For iOS background central work, enable the Bluetooth LE accessories background mode (`bluetooth-central`). The app controls when to start Bluetooth and request access.
+
+## Choose the delivery you need
+
+| Need | Use | Delivery |
+| --- | --- | --- |
+| Read cached state once | `device.rssi.current` | Synchronous on any actor. No radio request. |
+| Show state in SwiftUI | `device.connectionState.tracked` | Current value on MainActor with Observation tracking. |
+| Follow the latest state | `device.connectionState.latestValues` | Samples current on first pull. Can skip intermediate states. |
+| Record radio transitions | `await device.connectionTransitions()` | Current phase first, then each published phase. |
+| Record every successful RSSI reading | `await device.rssiReadings()` | Future readings with their originating session, including repeats. |
+| Observe manager events | `await central.events()` | Future events. Subscribe before `start()` for launch events. |
+| Get a fresh measurement | `try await connection.readRSSI()` | The command's own result or error. |
+
+Each event subscription has its own buffer, 64 items by default. A slow reader drains the accepted items before `HistoryError.overflow`. Radio phases describe connection history. Use `case .connected(let connection)` from the current connection state to obtain a usable session.
+
+## Scan with or without a connection
+
+One central runs one scan at a time. Wait for `.poweredOn` before starting one.
+
+- **Record broadcasts.** `try await central.scanForAdvertisements(allowDuplicates: true)` returns an `AdvertisementScan`. Each report contains the peripheral, recognized advertisement fields and that callback's RSSI in dBm, or `nil` if unavailable. This scan clears `peripheralsScanned` and leaves it empty. Keep any device handles you intend to use. The OS controls duplicate delivery. A full buffer ends this scan with `HistoryError.overflow` after buffered reports. Loss in the delegate queue throws `.advertisementOverflow`. Power loss throws `CentralManagerError.notPoweredOn`.
+- **Build a device picker.** `try await central.scanForPeripheralsStream(withServices: nil)` keeps the newest 64 pending handles. For the unique list in first-discovery order, read `central.peripheralsScanned.tracked`. Starting a new scan clears this list.
+- **Pass native scan options.** Use `scanForPeripherals(withServices:options:)` and `stopScan()` for manual control. Observe discoveries with `events()`. A missing signal strength is `nil` here and in an advertisement report. The optional native delegate still receives the original RSSI.
+
+Keep one consumer per scan. When leaving an advertisement loop early, call `await scan.stop()` if you retain it. A late stop on that handle leaves a replacement scan alone. Reports already buffered can still drain. Cancelling a waiting iterator or releasing the scan and its iterators requests cleanup. The manager-wide `stopScan()` stops whichever scan is active.
+
+### Show the latest report in SwiftUI
+
+Use the peripheral identifier as the row key. Keep the latest `Advertisement` per key if you need the broadcast name and signal. The operating system's device name can differ. `device.rssi` belongs to connected reads.
 
 ```swift
 import AsyncCoreBluetooth
+import SwiftUI
 
-struct ContentView: View {
-  var centralManager = CentralManager()
-  var body: some View {
-    NavigationStack {
-      VStack {
-        switch centralManager.bleState.observable {
-        case .unknown:
-          Text("Unkown")
-        case .resetting:
-          Text("Resetting")
-        case .unsupported:
-          Text("Unsupported")
-        case .unauthorized:
-          Text("Unauthorized")
-        case .poweredOff:
-          Text("Powered Off")
-        case .poweredOn:
-            Text("Powered On, ready to scan")
-        }
-      }
-      .padding()
-      .navigationTitle("App")
+struct DeviceRow: View {
+  let report: Advertisement
+
+  private var advertisedName: String? {
+    for field in report.advertisementData {
+      if case .localName(_, let name) = field { return name }
     }
-    .task {
-      await centralManager.start()
-      // or startStream if you want the async stream returned from start
-    }
+    return nil
   }
-}
-```
-
-Your application should handle all the possible cases of the ble state. It's very common for someone to turn off bluetooth or turn on airplane mode and your application's UI should reflect these states. However, the most common case is `.poweredOn`, so if you're only interested in running code as soon as the device is in that state, you can use the following:
-
-```swift
-for await _ in await centralManager.startStream().first(where: {$0 == .poweredOn}) {
-  // re run the setup code if it goes off then back on
-}
-```
-
-Keep in mind that familiarity with swift concurrency is going to make using this library a lot easier.
-
-### Scanning or Stopping Scans of Peripherals
-
-```swift
-import AsyncCoreBluetooth
-
-let heartRateServiceUUID = UUID(string: "180D")
-
-do {
-  let peripherals = try await centralManager.scanForPeripherals(withServices: [heartRateServiceUUID])
-  let peripheral = peripherals[heartRateServiceUUID]
-  print("found peripheral \(peripheral)")
-} catch {
-  // This only happens when ble state is not powered on or you're already scanning
-  print("error scanning for peripherals \(error)")
-}
-```
-
-SwiftUI:
-
-```swift
-struct ScanningPeripherals: View {
-  @State private var peripherals: [Peripheral] = []
 
   var body: some View {
-    VStack {
-      List(peripherals, id: \.identifier) { peripheral in
-        Section {
-          ScannedPeripheralRow(centralManager: centralManager, peripheral: peripheral)
-        }
-      }
-    }
-    .task {
-      do {
-        // the scan wil stop when this loop is terminated or the task is cancelled
-        // so when this view is dismissed the scan will stop
-        for await peripheral in try await centralManager.scanForPeripheralsStream(withServices: [heartRateServiceUUID]) {
-          peripherals.append(peripheral)
-          // break out of the loop or terminate the continuation to stop the scan
-        }
-      } catch { 
-        // This only happens when ble state is not powered on or you're already scanning
-        print("error scanning for peripherals \(error)")
+    let device = report.peripheral
+    let name = advertisedName ?? device.name.tracked ?? device.identifier.uuidString
+    HStack {
+      Text(name)
+      Spacer()
+      if let signal = report.rssi { Text("\(signal) dBm") }
+      switch device.connectionState.tracked {
+      case .connecting: Text("Connecting")
+      case .restoring: Text("Restoring")
+      case .connected: Text("Connected")
+      case .disconnecting: Text("Disconnecting")
+      case .disconnected(nil): Text("Offline")
+      case .disconnected, .failedToConnect: Text("Retry")
+      case .unavailable: Text("Unavailable")
       }
     }
   }
 }
 ```
 
-Or use the `centralManager.peripheralsScanned` `AsyncObservable` to observe the peripherals that have been scanned:
+`.connecting` also covers a system reconnect. To label it “Reconnecting”, remember whether this request previously reached `.connected`. `.restoring` means Core Bluetooth restored a link at launch and the central is still getting ready. Wait for `.connected(let connection)` before using it. A first snapshot of `.disconnected(nil)` cannot tell you whether the user ever tried. Keep that distinction in the app.
+
+## Connect and reconnect
+
+`try await central.connect(device)` waits for a usable `Peripheral.Connection`. Use `try await central.requestConnection(to: device)` when you only need the request accepted. Cancelling one wait leaves other callers and the underlying request alone.
+
+Omit options to join an existing attempt with its current settings. Explicit `ConnectionOptions` require matching, known flags. A positive `startDelay` only makes sense on a new attempt. `autoReconnect` asks the system to reconnect after an established link drops.
+
+A connection belongs to one session. A disconnect can interrupt any command. After reconnecting, rediscover services and characteristics with the new connection. Commands are never replayed.
+
+The `notifications(for:in:)` loop follows a **system reconnect**, rediscovers the characteristic and resumes delivery. A terminal disconnect ends the loop, throwing if there was an error. A later manual connection needs a new loop. Use device sequence numbers to detect missed measurements during an outage.
+
+## Notifications and command replies
+
+For continuous measurements, the first pull from `device.notifications(for:in:)` registers a reader. Multiple readers share one subscription for a unique service and characteristic. Each has its own buffer, 64 packets by default. Repeated packets count. A slow reader drains its accepted packets before `Characteristic.PacketError.overflow`.
+
+The last reader requests a disable only when the library enabled the switch on this link. A switch already on at discovery stays on when a passive reader leaves. Manual control of a switch enabled by the loop throws `.managedByReader`. For a manual subscription, observe updates with `packets()`.
+
+For duplicate UUIDs or a command that depends on a reply, discover the exact instances, register the packet reader and await confirmation **before** writing.
 
 ```swift
-struct ScanningPeripherals: View {
-
-  var body: some View {
-    VStack {
-      List(centralManager.peripheralsScanned.observable, id: \.identifier) { peripheral in
-        Section {
-          ScannedPeripheralRow(centralManager: centralManager, peripheral: peripheral)
-        }
-      }
-    }
-    .task {
-      do {
-        // you need to manually stop the scan when you're done
-        try await centralManager.scanForPeripherals(withServices: [heartRateServiceUUID]) {
-      } catch {
-        // This only happens when ble state is not powered on or you're already scanning
-        print("error scanning for peripherals \(error)")
-      }
-    }
-    .onDisappear {
-      // you need to manually stop the scan when you're done
-      Task { await centralManager.stopScan() }
-    }
-  }
-}
+let replies = characteristic.packets()
+try await connection.setNotifyValue(true, for: characteristic)
+try await connection.writeValueWithResponse(command, for: control)
 ```
 
-### Establishing or Canceling Connections with Peripherals
+Match a response in `replies` to the command using the device protocol. The manual owner also disables the switch when finished. `packets()` registers immediately and includes successful reads. Core Bluetooth shares one callback for reads and notifications, so a read on a notifying characteristic throws `.readWhileNotifying`.
 
-Just like `CBCentralManager`, the `CentralManager` has a `connect` and `cancelPeripheralConnection` method. However, both of these methods return a discardable `AsyncStream` that you can use to monitor the connection state of the peripheral.
+A manual reader belongs to one characteristic on one link. After the accepted packets drain, a clean local disconnect ends the loop. A dropped link throws its Core Bluetooth error, or `PeripheralConnectionError.disconnectedWhileWorking` when no reason is available. Service invalidation and new readers on expired handles throw `PeripheralOperationError.invalidated`. A system reconnect needs a new handle and a new manual reader. Use `notifications(for:in:)` if you want that recovery handled for you.
+
+A healthy repeat of `setNotifyValue` completes locally. If a disable fails, `characteristic.isNotifying.current` may still be true even though delivery has stopped. To resume, explicitly call `try await connection.setNotifyValue(true, for: characteristic)` again. This submits a fresh request. A submitted change requires an error-free callback in the requested state. An error or cancellation can leave the switch on. [Recovery and errors](MIGRATION.md#notification-confirmation)
+
+## Send writes in order
+
+Use the limit for the write you intend to send. `try await connection.maximumWriteValueLength(for: .withResponse)` returns the maximum payload for an acknowledged write. Pass `.withoutResponse` for a command. These byte counts can differ and already account for protocol overhead. Only split a large message if your device protocol supports it.
+
+Await each write in a single loop when order matters. Concurrent submissions can change order, including across write modes.
+
+- `writeValueWithResponse(_:for:)` waits for a characteristic acknowledgement.
+- `writeValueWithoutResponse(_:for:)` waits for capacity and returns after local submission. Up to 256 writes can wait per peripheral. Slow the producer on `.writeQueueFull`.
+
+Cancellation before handoff skips a queued write. Once handoff starts, even a thrown error can leave its effect unknown. Use a protocol-level confirmation when the effect matters. Retry only if the device can safely process a repeat.
+
+## Restore an iOS subscription
+
+Once the manager is powered on, use `try await central.connect(device)` to accept an inherited link. Core Bluetooth does not tell us its original options. Joining with explicit options throws `.unknownConnectionOptions` when they cannot be checked. In the [workout example](Examples/HeartRate.swift), pass `options: nil` if you accept that policy. Do not silently assume auto-reconnect. A reader started after relaunch can miss early packets.
+
+On relaunch, reuse your restoration identifier and reserve the known subscription **before** starting the central. [Launch.swift](Examples/Launch.swift) shows the full setup.
 
 ```swift
-@discardableResult public func connect(_ peripheral: Peripheral, options: [String: Any]? = nil) async throws -> AsyncStream<Peripheral.ConnectionState> {
-@discardableResult public func cancelPeripheralConnection(_ peripheral: Peripheral) async throws -> AsyncStream<Peripheral.ConnectionState> {
+let central = await CentralManager(options: [CBCentralManagerOptionRestoreIdentifierKey: "room.monitor"])
+let packets = try await central.restoredNotifications(for: reading, in: service, on: savedDeviceID)
+await central.start()
 ```
 
-```swift
-enum ConnectionState {
-  case disconnected(CBError?)
-  case connecting
-  case connected
-  case disconnecting
-  case failedToConnect(CBError)
-}
-```
+Keep the central alive while consuming `packets`. One iterator claims the reserved stream. Early packets wait for verification of the inherited subscription. If iOS restores no matching subscription, iteration can throw `CentralManager.RestorationError.notRestored`. The app decides whether to connect. Recovery never scans or enables a missing subscription.
 
-- Defaults to `disconnected(nil)`
-- Calling `connect()` on the central manager will cause the connectionState to change to connecting
-- After conencting, the device will change to connected or `failedToConnect()`
-- Calling `disconnect()` on the central manager will cause the connectionState to change to `disconnecting`
-- After `disconnecting`, the device will change to `disconnected(nil)`
-- If the device disconnects unexpectedly, the device will change straight from connected to `disconnected(error)`
+For a restored scan, register `let events = await central.events()` before startup and use `central.restoredState.current` to inspect the snapshot. The new process can call `await central.stopScan()` even before the first power update. Delivery stops locally and the native stop waits for the radio.
 
+## Native access and examples
 
-```swift
-let centralManager = CentralManager()
+For APIs that require native objects, add the separate **AsyncCoreBluetoothInterop** product and import it. Its [access closures and forwarding delegates](Sources/AsyncCoreBluetoothInterop/NativeAccess.swift) run on `BluetoothActor`. Never replace the native delegate, retain a borrowed SDK object or issue competing operations. A competing command can consume another caller's reply.
 
-await centralManager.start().first(where: { $0 == .poweredOn })
-print("Powered On, ready to scan")
+With Xcode's Swift 6.4 toolchain selected and the dependencies available, run `swift test` for the [native tests](Tests/NativeQueueTests/). Run `Examples/macos.sh` to build the [PulseJournal app](Examples/Workout/) and [temperature CSV logger](Examples/TemperatureLog/). The script prints both paths. Launching a client may prompt for Bluetooth access.
 
-let peripheral = try await centralManager.scanForPeripherals(withServices: nil).first()
-```
+### Opening an L2CAP channel
 
-Connecting
+`let channel = try await connection.openL2CAPChannel(psm)` gives you the peer identifier and PSM. Raw channel access belongs to `AsyncCoreBluetoothInterop` through `withUnsafeCBL2CAPChannel`. A successful open says nothing about delivery of application bytes.
 
-```swift
-for await connectionState in await centralManager.connect(peripheral) {
-  print(connectionState)
-}
-
-// or
-
-await centralManager.connect(peripheral)
-for await connectionState in peripheral.connectionState.stream {
-  print(connectionState)
-}
-```
-
-Disconnecting
-
-```swift
-for await connectionState in await centralManager.cancelPeripheralConnection(peripheral) {
-  print(connectionState)
-}
-
-// or
-
-await centralManager.cancelPeripheralConnection(peripheral)
-for await connectionState in peripheral.connectionState.stream {
-  print(connectionState)
-}
-```
-
-you can requst a new async stream or break out of these streams as much as you like without interfering with the peripheral connection. Once you call connect, the connection will be managed as normal by core bluetooth. 
-
-You can call `cancelPeripheralConnection` at any time to cancel the connection.
-
-## Read
-
-```swift
-let data = try await peripheral.readValue(for: characteristic)
-```
-
-The characteristic's value is also available on the characteristic's `AsyncObservable` `.value` property:
-
-```swift
-let data = characteristic.value.current // or .stream or .observable
-```
-
-But you **MUST** either read `peripheral.readValue` or `peripheral.setNotifyValue(true` for this value to have any data. Reading it will **NOT** trigger a read from the peripheral device.
-
-## Notifications
-
-```swift
-try await peripheral.setNotifyValue(true, for: characteristic)
-//...
-for await value in characteristic.value.stream { // or .current or .observable
-  //...
-}
-```
-
-## Write
-
-```swift
-try await peripheral.writeValueWithResponse(data, for: characteristic) 
-```
-
-## RSSI
-
-You can read the Received Signal Strength Indicator (RSSI) of a peripheral to determine its signal strength:
-
-```swift
-// Read RSSI once
-let rssiValue = try await peripheral.readRSSI()
-print("Signal strength: \(rssiValue) dBm") // Values typically range from -40 (near) to -100 dBm (far)
-
-// Or observe RSSI changes over time
-for await rssi in peripheral.rssi.stream {
-  print("RSSI updated: \(rssi) dBm") 
-  if rssi > -50 {
-    print("Device is very close")
-  } else if rssi > -70 {
-    print("Device is at medium range")
-  } else {
-    print("Device is far away")
-  }
-}
-
-// note that the rssi is only updated when you call readRSSI, so you would need to call this for the loop to itterate
-```
-
-
-## Accessing Underlying CBMPeripheral
-
-Sometimes you need to access CoreBluetooth functionality that hasn't been wrapped by this library yet. The `withCBPeripheral` method provides safe access to the underlying `CBMPeripheral` instance:
-
-```swift
-// Get maximum write length for a peripheral
-let maxLength = await peripheral.withCBPeripheral { cbPeripheral in
-  cbPeripheral.maximumWriteValueLength(for: .withoutResponse)
-}
-
-// Or using shorthand closure syntax
-let maxLength = await peripheral.withCBPeripheral {
-  $0.maximumWriteValueLength(for: .withoutResponse)
-}
-
-// You can also assign to external variables
-var writeLength: Int!
-await peripheral.withCBPeripheral { cbPeripheral in
-  writeLength = cbPeripheral.maximumWriteValueLength(for: .withoutResponse)
-}
-```
-
-This is useful when you need CoreBluetooth features that aren't yet implemented in this library.
-
-## Running Tests
-
-```
-swift test --no-parallel
-```
-
-## Building Documentation
-
-check build.sh
+**Never wait for stream I/O on BluetoothActor.** A blocking read or write can stall discovery, notifications and disconnects for every manager. [Input availability](https://developer.apple.com/documentation/foundation/inputstream/hasbytesavailable) and [output space](https://developer.apple.com/documentation/foundation/outputstream/hasspaceavailable) can both require an attempted operation to determine readiness. If you use native streams you own their event scheduling, partial transfers, errors and closure. This package offers no asynchronous byte transport.

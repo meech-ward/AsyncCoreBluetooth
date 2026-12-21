@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>local.swiftbluetooth.temperature-log</string>
+  <key>CFBundleName</key><string>Temperature Log</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>Connect to the temperature sensor you selected and write its readings to standard output.</string>
+</dict>
+</plist>

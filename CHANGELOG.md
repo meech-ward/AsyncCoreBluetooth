@@ -1,44 +1,59 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## 2.0.0 · Swift 6.4
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+See [migration from 0.3.3 or 1.x](MIGRATION.md) for source and runtime changes.
 
-## [0.3.3] - 2025-06-16
+### Breaking changes
 
-### Added
-- Add the `withCBPeripheral` method to `Peripheral` that provides safe access to the underlying `CBMPeripheral` instance. This is useful when you need CoreBluetooth features that aren't yet implemented in this library.
+- `packets()` drains accepted values and reports link loss or service invalidation. A clean requested disconnect ends normally.
+- The [package](Package.swift) targets Swift 6.4, iOS 18, macOS 15, watchOS 11, tvOS 18 and visionOS 2. It uses Core Bluetooth directly and versioned dependencies. CoreBluetoothMock and the `forceMock` initializer option are gone.
+- `connect` waits for a `Peripheral.Connection`. Session-bound commands use that connection. Connection state, connection requests and disconnection requests have separate APIs.
+- Read current state with `.current`, participate in Observation with `.tracked` or sample the latest state with `.latestValues`. Use dedicated streams for repeated events.
+- Discovery uses `BluetoothUUID` and returns ordered arrays, preserving duplicate instances. Commands validate their handles against the current session.
+- `setNotifyValue` returns `Void` and throws if confirmation fails. Reads on a notifying characteristic throw. Writes without response wait for local transmit capacity and can throw.
+- Lookups throw while the manager is unavailable. Repeated discovery refreshes the existing device name.
+- L2CAP channel opening and metadata remain in the main product. Stream access requires the native interop product.
+- Native access and delegate forwarding moved to the optional `AsyncCoreBluetoothInterop` product.
 
-## [0.3.2] - 2025-04-25
+### New capabilities
 
-### Added
-- Add RSSI value to Peripheral `readRSSI()`
+- Advertisement recorders no longer retain a separate list of every discovered device. Both discovery APIs report unavailable RSSI as `nil`.
+- Scan-specific stop, advertisement payloads with signal strength, manager events, ordered radio transitions and session-tagged RSSI readings.
+- Shared notification subscriptions across system reconnects, explicit packet readers and a reservation for the first restored notification on an iOS relaunch.
+- Included services, descriptor discovery and typed descriptor reads, maximum write lengths and L2CAP channel opening.
+- A [SwiftUI workout](Examples/Workout/) and a [CSV temperature recorder](Examples/TemperatureLog/).
 
-## [0.3.1] - 2025-03-10
+### Reliability
 
-### Fixed
-- Fix package dependency for AsyncObservable
+- An explicit enable after a failed switch change can restore delivery even if Core Bluetooth still reports notifications enabled.
+- An issued command keeps its reply slot after cancellation until a callback or session teardown. Cancellation before write handoff skips the queued operation.
+- Stopping a restored scan before the first power update ends local delivery immediately. The native stop waits for radio readiness.
 
-## [0.3.0] - 2025-03-10
+## 1.0.0 · Maintenance
 
-### Changed
-- Changed the API to use `AsyncObservable` for notifications and values. This changed quite a bit of the `AsyncCoreBluetooth` API but check the README and examples for the new API.
+The maintenance release keeps the 0.3.3 connection streams, delegate integration and synchronous UI reads. It fixes sibling discovery and notification routing, exposes per-mode write limits and pins Nordic CoreBluetoothMock 1.1.2 and Swift Collections 1.1.6. Direct mock clients must migrate.
 
-## [0.2.0] - 2025-03-07
+## 0.3.3
 
-### Added
-- New documentation in `Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc` ([2fea786](https://github.com/meech-ward/AsyncCoreBluetooth/commit/2fea7860a82112ca6fa8afa2b130239674761c81))
+Added `Peripheral.withCBPeripheral(fn:)` for closure-based access to the underlying peripheral.
 
-### Changed
-- Make sure all characteristic continuations are canceled on peripheral disconnect
-- Make sure notifications can't be enabled or disabled if they are already in that state
-- Make data for read and notify not optional ([78629a6](https://github.com/meech-ward/AsyncCoreBluetooth/commit/78629a694a84165df5959ff916ea564c86bfdfd4))
-- Make sure a new peripheral actor is created for each new peripheral instance
+## 0.3.2 · 2025-04-25
 
-### Fixed
-- Remove nonisolated lazy property from Peripheral actor
+Added `Peripheral.readRSSI()`.
 
-## [0.1.x] - 2024-XX-XX
+## 0.3.1 · 2025-03-10
 
-- Initial releases with core functionality
+Corrected the AsyncObservable package dependency.
+
+## 0.3.0 · 2025-03-10
+
+Adopted AsyncObservable for values and notifications.
+
+## 0.2.0 · 2025-03-07
+
+Added package documentation. Updated disconnect cleanup, notification requests, read results and peripheral identity handling.
+
+## 0.1.x
+
+Initial releases.
