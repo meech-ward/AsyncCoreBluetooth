@@ -1,5 +1,7 @@
 # Async Core Bluetooth
 
+**Release candidate** · The versioned installation instructions below apply after 1.0.0 ships. CI tests unpublished dependencies using temporary local tags on the runner. Cloning this branch alone requires those dependencies to have been released.
+
 **1.x** keeps the 0.3.3 Bluetooth calls and targets Swift 6. Apps using the mock directly need [a migration](MIGRATION.md#update-mock-clients).
 
 Use Swift concurrency to scan for nearby Bluetooth Low Energy devices, connect, discover services, and exchange data. The library implements the **central** role. The remote device runs the peripheral role. [Core Bluetooth](https://developer.apple.com/documentation/corebluetooth) handles the radio, and [CoreBluetoothMock](https://github.com/nordicsemi/IOS-CoreBluetooth-Mock/tree/1.1.2) supplies both the native adapter and simulation backend.
