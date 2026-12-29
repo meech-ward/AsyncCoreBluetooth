@@ -23,6 +23,15 @@ let package = Package(
   ],
   dependencies: [.package(name: "AsyncCoreBluetooth", path: "..")],
   targets: [
+    // Type-checks the single-file examples that the README links to.
+    .target(
+      name: "Snippets",
+      dependencies: ["AsyncCoreBluetooth"],
+      path: ".",
+      exclude: ["README.md", "TemperatureLog", "Workout", "Metadata", "macos.sh"],
+      sources: ["Client.swift", "HeartRate.swift", "Inspector.swift", "Launch.swift"],
+      swiftSettings: settings
+    ),
     .executableTarget(
       name: "TemperatureLog",
       dependencies: ["AsyncCoreBluetooth"],
