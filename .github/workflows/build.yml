@@ -34,7 +34,7 @@ jobs:
               echo "GIT_CONFIG_VALUE_$index=$url"
             } >> "$GITHUB_ENV"
           }
-          preview AsyncObservable d8520260acc2602ca0555141dd66b8f63ef0f70f 0
+          preview AsyncObservable 0d4ad6428c4085e7e6c93754826222f8cbb357e4 0
           echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
       - name: Confirm the adapter and versioned dependencies
         run: |
@@ -62,7 +62,7 @@ jobs:
           import json
           from pathlib import Path
           expected = {
-              "AsyncObservable": "d8520260acc2602ca0555141dd66b8f63ef0f70f",
+              "AsyncObservable": "0d4ad6428c4085e7e6c93754826222f8cbb357e4",
           }
           for lock in ['Package.resolved']:
               pins = {p["identity"]: p for p in json.loads(Path(lock).read_text())["pins"]}
