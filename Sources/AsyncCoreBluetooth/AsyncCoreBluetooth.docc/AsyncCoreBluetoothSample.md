@@ -13,7 +13,9 @@ connection, so it can stop both when the task ends.
 
 ```swift
 import AsyncCoreBluetooth
+import AsyncObservable
 import CoreBluetooth
+import CoreBluetoothMock
 
 enum BatteryError: Error {
   case unavailable

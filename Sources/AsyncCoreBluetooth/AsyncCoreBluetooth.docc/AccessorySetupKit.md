@@ -12,6 +12,8 @@ Bluetooth is powered on.
 
 ```swift
 import AsyncCoreBluetooth
+import AsyncObservable
+import CoreBluetoothMock
 import Foundation
 
 func selectedPeripheral(

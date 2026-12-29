@@ -8,6 +8,10 @@ Start a central manager and find a peripheral advertising the Battery Service.
 
 Add the AsyncCoreBluetooth package and link its product to your target. SwiftPM resolves AsyncObservable 1.x from 1.0.0, Nordic CoreBluetoothMock at 1.1.2 and Swift Collections 1.x from 1.1.6.
 
+With member import visibility enabled, import `AsyncObservable` for state and stream members.
+Import `CoreBluetoothMock` to check manager states such as `.poweredOn`, even on real devices.
+The Bluetooth product brings in both modules.
+
 The package uses Swift 6 and targets iOS 17, macOS 14, watchOS 10, tvOS 17, and visionOS 2 or later.
 
 For an app that uses Bluetooth directly, supply a purpose string for
@@ -23,7 +27,9 @@ scanning or retrieving a saved identifier.
 
 ```swift
 import AsyncCoreBluetooth
+import AsyncObservable
 import CoreBluetooth
+import CoreBluetoothMock
 
 func findBattery(using central: CentralManager) async throws -> Peripheral? {
   for await state in await central.start() {
@@ -56,7 +62,8 @@ the user makes a selection.
 
 Calling ``CentralManager/connect(_:options:)`` returns a stream of connection states.
 Wait for `.connected` before discovery. Handle `.failedToConnect` and `.disconnected`
-so a failed attempt doesn't leave the caller waiting for success.
+so a failed attempt doesn't leave the caller waiting for success. An attempt has no
+time limit. Call ``CentralManager/cancelPeripheralConnection(_:)`` to give up on one.
 
 A service UUID identifies a type of service. The peripheral's `identifier` is
 a Foundation UUID that you can save and pass to

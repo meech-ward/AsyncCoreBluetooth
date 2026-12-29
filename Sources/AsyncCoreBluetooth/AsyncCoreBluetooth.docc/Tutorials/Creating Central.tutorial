@@ -3,7 +3,8 @@
     You'll build a central that looks for devices advertising the Battery Service
     and a view that reads the connected device's signal strength. Add the
     AsyncCoreBluetooth package and configure Bluetooth access in your app
-    before starting.
+    before starting. The code also imports AsyncObservable and CoreBluetoothMock,
+    which arrive with the package.
 
     @Image(source: creating-intro.png, alt: "Creating a Bluetooth central")
   }
@@ -61,10 +62,21 @@
       @Step {
         Request a reading when the view appears. SwiftUI observes the cached
         result. Show an error if the read fails and ignore cancellation when
-        the view disappears. When the feature ends, call disconnect(_:) on
-        the finder that owns this device.
+        the view disappears.
 
         @Code(name: "SignalView.swift", file: 01-creating-code-02-02.swift)
+      }
+
+      @Step {
+        Create BatteryScreen.swift and show `BatteryScreen()` in your app's
+        WindowGroup. Its task owns the finder. After connecting, show the
+        signal and observe the connection until the device disconnects or
+        SwiftUI cancels the task. Request disconnection before leaving.
+
+        Run the app on a real iPhone or Mac near a device advertising the
+        Battery Service. Look for the device name and a reading in dBm.
+
+        @Code(name: "BatteryScreen.swift", file: 01-creating-code-02-03.swift)
       }
     }
   }

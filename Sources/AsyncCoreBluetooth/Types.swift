@@ -7,36 +7,52 @@ extension CBMService: @retroactive @unchecked Sendable {}
 extension CBMUUID: @retroactive @unchecked Sendable {}
 extension CBML2CAPChannel: @retroactive @unchecked Sendable {}
 
-/// See CoreBluetoothMock.CBMManagerTypes
 
+/// The underlying CoreBluetoothMock peripheral state. Use ``PeripheralConnectionState`` to distinguish failed attempts.
 public typealias PeripheralBLEState = CBMPeripheralState
 
+/// Errors retained for compatibility with earlier releases.
 public enum AsyncCoreBluetoothError: Error {
+  /// Legacy cancellation case. A cancelled operation now throws `CancellationError`.
   case taskCancelled
+  /// The callback supplied neither a characteristic value nor an error.
   case unexpectedNilData  // should never happen
 }
 
+/// Reasons a scan could not start.
 public enum CentralManagerError: Error {
+  /// This manager has an active scan. Stop it before starting another.
   case alreadyScanning
+  /// Wait for the manager to report `.poweredOn` before scanning.
   case notPoweredOn
 }
 
+/// Connection errors from peripheral operations.
 public enum PeripheralConnectionError: String, Error {
+  /// Legacy case. The connection stream reports ``PeripheralConnectionState/failedToConnect(_:)``.
   case failedToConnect
   // disconnected while continuations were working on things, like reading, writing, notifying, discovering services and characteristics
+  /// The device disconnected while an operation was pending.
   case disconnectedWhileWorking
 }
 
+/// The underlying CoreBluetoothMock descriptor type.
 public typealias Descriptor = CBMDescriptor
 
+/// Errors from service discovery.
 public enum ServiceError: Error {
+  /// Discovery returned no result or the requested service was missing.
   case unableToFindServices
 }
 
+/// Errors from characteristic discovery.
 public enum CharacteristicError: LocalizedError {
+  /// Discovery returned no result or the requested characteristic was missing.
   case unableToFindCharacteristics
+  /// Legacy case retained for callers that check for a missing parent service.
   case unableToFindCharacteristicService
 
+  /// A localized description of the discovery failure.
   public var errorDescription: String? {
     switch self {
     case .unableToFindCharacteristics:
@@ -47,14 +63,23 @@ public enum CharacteristicError: LocalizedError {
   }
 }
 
+/// A typed advertisement field retained for compatibility. For raw advertisement data, use the discovery callback on ``CentralManager/delegate``.
 public enum AdvertisementDataValue: Sendable {
+  /// The name included in the advertisement. It can differ from the cached device name.
   case localName(key: String, value: String)
+  /// Manufacturer-specific bytes.
   case manufacturerData(key: String, value: Data)
+  /// Payloads keyed by service UUID.
   case serviceData(key: String, value: [CBMUUID: Data])
+  /// The advertised services.
   case serviceUUIDs(key: String, value: [CBMUUID])
+  /// Service UUIDs in the advertisement’s overflow area.
   case overflowServiceUUIDs(key: String, value: [CBMUUID])
+  /// The advertised transmit power in dBm.
   case txPowerLevel(key: String, value: NSNumber)
+  /// Whether the advertisement indicates the device accepts connections.
   case isConnectable(key: String, value: NSNumber)
+  /// Services the advertising device wants to find on a peer.
   case solicitedServiceUUIDs(key: String, value: [CBMUUID])
 
   init?(key: String, value: Any) {

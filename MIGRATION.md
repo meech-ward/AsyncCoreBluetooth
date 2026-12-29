@@ -1,6 +1,15 @@
 # Moving from 0.3.3 to 1.0
 
-Keep the previous manifest and working lockfile together for rollback. A dependency starting at 0.3.3 will stay below 1.0. Upgrade explicitly.
+Keep your calls to scan, connect, discover, read and write. Check these differences before you upgrade.
+
+- **Scan options now take effect.** 0.3.3 accepted the options and ignored them. If you ask for duplicates, a foreground scan can report the same device many times. For a picker, use `peripheralsScanned` to list each device once. Avoid connecting on every advertisement.
+- **Reads on a notifying characteristic now throw.** [Choose a stream or a separate read](#check-which-data-you-get).
+- **If you use CoreBluetoothMock directly**, [migrate to Nordic’s release](#update-mock-clients) and check that your delegate methods still run.
+- **If member import visibility is enabled**, import `AsyncObservable` for state and stream members and `CoreBluetoothMock` for manager states such as `.poweredOn`. The Bluetooth product already brings in both modules.
+
+## Change the requirement
+
+A dependency starting at 0.3.3 stays below 1.0. Upgrade explicitly and keep your previous manifest and lockfile together for rollback.
 
 1. In Xcode or SwiftPM set AsyncCoreBluetooth to `from: "1.0.0"`. If the app imports AsyncObservable or AsyncObservableUserDefaults directly, set its AsyncObservable requirement to `from: "1.0.0"` too. Remove older local overrides or branch requirements.
 2. Replace any direct mock fork reference as described below. Swift Collections can use any compatible 1.x release starting at 1.1.6.
@@ -16,7 +25,7 @@ The package now uses [Nordic’s 1.1.2 release](https://github.com/nordicsemi/IO
 - Check every `CBMPeripheralSpecDelegate` method. Use the mock subclasses `CBMCharacteristicMock`, `CBMDescriptorMock` and `CBMServiceMock`. An old method taking `CBMCharacteristic` can still compile and never be called. A read can fall through to the default denial.
 - In simulated state restoration, supply a list of `CBMPeripheralSpec` instances for the peripherals key. Use the connected builder with a device in range for a connected fixture. The earlier array of preview objects can silently yield no restored devices. Restoring scan services or options now resumes scanning. Use `await manager.stopScan()` before starting a fresh scan.
 - Nordic's simulated near, immediate and far levels center on −70, −40 and −100 dBm. Set `CBMCentralManagerMock.simulateRSSIDeviation(.none)` for deterministic checks. Keep a strong owner for the mock peripheral delegate.
-- Audit direct use of advertising properties on `CBMPeripheralSpec` and the builder signatures. Run the app’s own simulations, including restoration and reconnect, after the switch.
+- A mock device can appear in a scan and stay in `.connecting` indefinitely. In addition to `.connectable(...)`, include `CBMAdvertisementDataIsConnectable: true as NSNumber` in the advertisement. Run your app's simulations, including restoration and reconnect, after the switch.
 
 ## Which existing calls still work?
 
@@ -29,10 +38,11 @@ The package now uses [Nordic’s 1.1.2 release](https://github.com/nordicsemi/IO
 
 Keep the manager alive, wait for `.poweredOn` and retrieve saved identifiers through that same manager. A rejected request can report `.failedToConnect` on the returned stream without changing the device's state. This matters if the device belongs to a different manager or the radio became unavailable between a screen refresh and a tap.
 
-This example watches a single attempt. It exits on success, failure or cancellation. The session owner decides whether to cancel the connection when the observer stops.
+This example watches a single attempt. It exits on success, failure or cancellation. Core Bluetooth sets no deadline for a connection attempt. Cancelling the observer leaves the attempt active. Its owner can call `await central.cancelPeripheralConnection(device)` to stop it.
 
 ```swift
 import AsyncCoreBluetooth
+import AsyncObservable
 import CoreBluetooth
 
 enum ConnectionError: Error { case ended }
@@ -56,7 +66,7 @@ func waitForConnection(_ device: Peripheral, using central: CentralManager) asyn
 }
 ```
 
-Use the cached handle’s `observable` for the current label in SwiftUI. To disconnect, call `await central.cancelPeripheralConnection(device)`. Wait for a terminal state before retrying. Rediscover services and characteristics after invalidation or reconnect. Cancelling a task waiting on an issued command cannot undo the command.
+Use the cached handle’s `observable` for the current label in SwiftUI. Wait for `.failedToConnect` or `.disconnected` before retrying. Rediscover services and characteristics after invalidation or reconnect. Cancelling a task waiting on an issued command cannot undo the command.
 
 ## Check which data you get
 
@@ -68,3 +78,11 @@ Use the cached handle’s `observable` for the current label in SwiftUI. To disc
 ## Earlier standalone example
 
 The old `.state` properties and `startStream()` predate 0.3. On the main actor use `central.bleState.observable`, `device.identifier` and `device.name.observable` while rendering. Use `await central.start()` and `try await central.scanForPeripheralsStream(withServices:)` to iterate a scan. The similarly named `scanForPeripherals` starts a scan and returns `Void`. See the [SwiftUI examples](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/SwiftUIIntegration.md).
+
+## Try the 1.x branch
+
+To test the two 1.x branches together without relying on tags, use temporary checkouts.
+
+1. Clone [AsyncCoreBluetooth 1.x](https://github.com/meech-ward/AsyncCoreBluetooth/tree/release/1.x) and [AsyncObservable 1.x](https://github.com/meech-ward/AsyncObservable/tree/release/1.x) into sibling folders named `AsyncCoreBluetooth` and `AsyncObservable`.
+2. In the Bluetooth checkout’s `Package.swift`, replace the AsyncObservable dependency with `.package(path: "../AsyncObservable")`, keeping its trailing comma.
+3. From the Bluetooth checkout run `swift test -c release -j 2` with Xcode selected. To try the package in an app, add the Bluetooth checkout as a local package after removing any conflicting requirements in your test copy.

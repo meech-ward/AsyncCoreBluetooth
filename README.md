@@ -1,59 +1,131 @@
-# Async Core Bluetooth
+# AsyncCoreBluetooth 1.x
 
-**Release candidate** · The versioned installation instructions below apply after 1.0.0 ships. To test this branch before then, clone [AsyncObservable 1.x](https://github.com/meech-ward/AsyncObservable/tree/release/1.x) into a sibling directory named `AsyncObservable`. In a temporary copy of this checkout, replace the AsyncObservable dependency in `Package.swift` with `.package(path: "../AsyncObservable")`. Keep the trailing comma and run `swift test -c release -j 2` with Xcode selected. CI uses temporary tags on the runner to test the version requirements.
+**Release candidate** · The versioned installation instructions below apply after 1.0.0 ships. [Try the branch with local packages](MIGRATION.md#try-the-1x-branch).
 
-**1.x** keeps the 0.3.3 Bluetooth calls and targets Swift 6. Apps using the mock directly need [a migration](MIGRATION.md#update-mock-clients).
+Scan, connect and read a Bluetooth Low Energy device in one Swift function. AsyncCoreBluetooth handles the central and peripheral delegates for you.
 
-Use Swift concurrency to scan for nearby Bluetooth Low Energy devices, connect, discover services, and exchange data. The library implements the **central** role. The remote device runs the peripheral role. [Core Bluetooth](https://developer.apple.com/documentation/corebluetooth) handles the radio, and [CoreBluetoothMock](https://github.com/nordicsemi/IOS-CoreBluetooth-Mock/tree/1.1.2) supplies both the native adapter and simulation backend.
+**Upgrading from 0.3.3 or supporting iOS 17?** Use 1.x and [check the migration notes](MIGRATION.md). For a new app using Swift 6.4 on iOS 18 or later, I'd start with [2.x](https://github.com/meech-ward/AsyncCoreBluetooth/tree/release/2.x). Stay on 1.x if you need the simulator's mock devices.
 
-- [Read a battery level from scan to disconnect](example-no-ui.md)
-- [Migrate a client from 0.3.3](MIGRATION.md)
-- [Display a device and its readings in SwiftUI](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/SwiftUIIntegration.md)
-- [DocC catalog](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/AsyncCoreBluetooth.md) and [changes](CHANGELOG.md)
+## Read a battery level
 
-## Set up
+This finds the first device advertising the standard Battery Service (`180F`), connects, reads Battery Level (`2A19`) and requests a disconnect. If several devices can match, let the user pick one.
 
-The package uses Swift 6 and targets iOS 17, macOS 14, watchOS 10, tvOS 17, and visionOS 2 or newer. In Xcode, add [AsyncCoreBluetooth](https://github.com/meech-ward/AsyncCoreBluetooth.git) from `1.0.0` up to the next major version and link the `AsyncCoreBluetooth` product.
+```swift
+import AsyncCoreBluetooth
+import AsyncObservable
+import CoreBluetooth
+import CoreBluetoothMock
 
-We compiled and linked clients for all five deployment targets with Apple Swift 6.4. The 1.x radio tests ran on a Mac with an ESP32-C6. The Mac test suite also ran with Apple Swift 6.3.3. Earlier compilers and the oldest declared OS versions remain unverified.
+func readBatteryLevel() async throws -> UInt8? {
+  let central = CentralManager()
+  let serviceID = CBUUID(string: "180F")
+  let ready = await central.start().first { @Sendable in
+    $0 != .unknown && $0 != .resetting
+  }
+  try Task.checkCancellation()
+  guard ready == .poweredOn else { return nil }
 
-In SwiftPM add `.package(url: "https://github.com/meech-ward/AsyncCoreBluetooth.git", from: "1.0.0")` and link `.product(name: "AsyncCoreBluetooth", package: "AsyncCoreBluetooth")` in your target. The package uses AsyncObservable 1.x, requires Nordic 1.1.2, and accepts Swift Collections 1.x starting at 1.1.6. [Check your existing requirements](MIGRATION.md) before upgrading.
+  let scan = try await central.scanForPeripheralsStream(withServices: [serviceID])
+  let nearby = await scan.first { @Sendable _ in true }
+  await central.stopScan()
+  try Task.checkCancellation()
+  guard let device = nearby else { return nil }
 
-Provide a meaningful `NSBluetoothAlwaysUsageDescription` in the app and enable Bluetooth access for a sandboxed Mac app. See [Apple’s Bluetooth privacy key](https://developer.apple.com/documentation/bundleresources/information-property-list/nsbluetoothalwaysusagedescription). Start Bluetooth when the user needs it. The simulator selects the mock backend. Tests can request it explicitly with `CentralManager(forceMock: true)`.
+  let connection = await central.connect(device)
+  let percentage: UInt8?
+  do {
+    let state = await connection.first { @Sendable in $0 != .connecting }
+    try Task.checkCancellation()
+    if case .failedToConnect(let error) = state { throw error }
+    if case .disconnected(let error?) = state { throw error }
+    guard state == .connected else { return nil }
 
-## Start with the operation
+    let service = try await device.discoverService(serviceID)
+    let level = try await device.discoverCharacteristic(CBUUID(string: "2A19"), for: service)
+    let data = try await device.readValue(for: level)
+    percentage = data.count == 1 ? data.first : nil
+  } catch {
+    await central.cancelPeripheralConnection(device)
+    throw error
+  }
+  await central.cancelPeripheralConnection(device)
+  guard let percentage, percentage <= 100 else { return nil }
+  return percentage
+}
+```
 
-Once connected, an explicit read returns a value or throws. A missing value in a cache means there has been no successful reading for that handle yet.
+The function returns `nil` if Bluetooth is unavailable, the scan or connection ends without an error, or the payload isn't a percentage. A failed connection or read throws. [See a version with separate errors for missing or invalid readings](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/AsyncCoreBluetoothSample.md).
+
+The scan can wait indefinitely. Core Bluetooth also gives connection attempts **no timeout**. Cancelling the waiting task alone leaves an attempt active. This function owns the connection, so it calls `cancelPeripheralConnection` on cancellation too. In an app, keep a shared manager alive for as long as you use its devices.
+
+Two imports are easy to miss in a new Xcode project. `AsyncObservable` defines the stream and observation members. `CoreBluetoothMock` defines Bluetooth states like `.poweredOn` even when you use a real radio. Both come with the package.
+
+## Show nearby devices
+
+SwiftUI reads the latest value through `observable`. Pass in the manager that started the scan.
+
+```swift
+import AsyncCoreBluetooth
+import AsyncObservable
+import SwiftUI
+
+struct DeviceList: View {
+  let central: CentralManager
+
+  var body: some View {
+    List(central.peripheralsScanned.observable) { device in
+      LabeledContent(
+        device.name.observable ?? "Unnamed",
+        value: device.connectionState.observable.description
+      )
+    }
+  }
+}
+```
+
+| What you want | Call |
+| --- | --- |
+| Show a reading in a view | `level.value.observable` |
+| Read the last successful value, or nil before the first | `await level.value.current` |
+| Follow the cached value and future updates, including repeats | `for await data in await level.value.stream` |
+| Ask the device for a new value | `try await device.readValue(for: level)` |
+
+On the main actor, `level.value` needs no `await`. From another actor, get the handle once with `let reading = await level.value`. Both `reading.current` and `reading.stream` are then synchronous.
+
+## Discover characteristics separately
+
+Discovering a second characteristic on the same live service keeps the first handle usable. Here a monitor supports both measurements and a control point.
+
+```swift
+import AsyncCoreBluetooth
+import AsyncObservable
+import CoreBluetooth
+
+nonisolated func followHeartRate(on device: Peripheral) async throws {
+  let service = try await device.discoverService(CBUUID(string: "180D"))
+  let measurement = try await device.discoverCharacteristic(CBUUID(string: "2A37"), for: service)
+  _ = try await device.discoverCharacteristic(CBUUID(string: "2A39"), for: service)
+
+  let readings = await measurement.value.stream
+  guard try await device.setNotifyValue(true, for: measurement) else { return }
+  for await packet in readings {
+    try Task.checkCancellation()
+    print("Received \(packet.count) bytes")
+  }
+  try Task.checkCancellation()
+}
+```
+
+Get the stream before enabling notifications to catch the first update. A cached reading may replay first. **Disconnecting can leave the loop waiting.** Have the session owner follow `device.connectionState.stream` and cancel the reader when the device disconnects. If you stop listening while still connected, disable notifications when the last reader leaves.
+
+## Choose the write size
+
+Ask for the [maximum payload](https://developer.apple.com/documentation/corebluetooth/cbperipheral/maximumwritevaluelength%28for%3A%29) for the mode you intend to use. The answers can differ. Use the byte count directly. There's no extra header to subtract.
 
 ```swift
 import AsyncCoreBluetooth
 import CoreBluetooth
 
-func readBattery(from device: Peripheral) async throws -> Data {
-  let service = try await device.discoverService(CBUUID(string: "180F"))
-  let level = try await device.discoverCharacteristic(CBUUID(string: "2A19"), for: service)
-  return try await device.readValue(for: level)
-}
-```
-
-Keep one `CentralManager` alive for the session. Iterate `await central.start()` until `.poweredOn`. After a power loss, wait for the next `.poweredOn` before issuing new commands, including those for restored devices. Start a filtered scan, stop it after selecting a device and wait for `.connected` from `await central.connect(device)`. Cancelling a connection observer leaves the connection alive. Call `await central.cancelPeripheralConnection(device)` to disconnect. Use the same manager for the device's entire session.
-
-## Choose which values you need
-
-| Need | API | Delivery |
-| --- | --- | --- |
-| Read the most recent success | `await level.value.current` | Optional snapshot. A failed read preserves the previous value. |
-| Render it in SwiftUI | `level.value.observable` | Reads the latest snapshot on the main actor. SwiftUI can combine several changes into one refresh. |
-| Replay state and follow it | `await device.connectionState.stream` | Each access creates an independent subscription with current state followed by changes. |
-| Follow a characteristic | `await level.value.stream` | The cached value if present, then successful updates including repeated bytes. Disconnecting can leave this stream waiting. |
-
-The radio runs on a private serial queue by default. The mock uses the main queue for its timers by default. Pass `queue:` to set a target explicitly. Read `level.value.observable` directly from a main-actor SwiftUI view. From another actor use `let reading = await level.value` once, then read `reading.current` and `reading.stream` synchronously. Stop readers you no longer need. Legacy state streams buffer without a size limit.
-
-## Choose the write size
-
-Query the connected peripheral using the mode you intend to send. The two answers can differ. [Core Bluetooth gives you the number of data bytes for that write](https://developer.apple.com/documentation/corebluetooth/cbperipheral/maximumwritevaluelength(for:)). Use this count directly. There is no extra header to subtract. It does not tell you the negotiated ATT MTU.
-
-```swift
 func writeLimits(on device: Peripheral) async -> (acknowledged: Int, command: Int) {
   let acknowledged = await device.maximumWriteValueLength(for: .withResponse)
   let command = await device.maximumWriteValueLength(for: .withoutResponse)
@@ -61,47 +133,38 @@ func writeLimits(on device: Peripheral) async -> (acknowledged: Int, command: In
 }
 ```
 
-| If the characteristic supports | Use | What happens |
+| Characteristic property | Call | What you learn |
 | --- | --- | --- |
-| `.write` | `try await device.writeValueWithResponse(data, for: field)` | Waits for the write response. A rejected write throws. |
-| `.writeWithoutResponse` | `await device.writeValueWithoutResponse(data, for: field)` | Queues until the radio has room. No device acknowledgement. Local rejections for a live, owned field update `field.error`. |
+| `.write` | `try await device.writeValueWithResponse(data, for: field)` | Waits for the write response. A rejection throws. |
+| `.writeWithoutResponse` | `await device.writeValueWithoutResponse(data, for: field)` | No device acknowledgement. Local rejections for a live, owned field update `field.error`. |
 
-The queue holds up to 256 pending commands per peripheral. Split a larger value only if the device protocol defines how to put the pieces back together.
-
-## Discover characteristics separately
-
-Two discoveries on the same live service preserve the first handle. You can also use `discoverCharacteristics(_:for:)` to fetch both in a single call.
-
-```swift
-func startHeartRate(on device: Peripheral) async throws -> Characteristic {
-  let service = try await device.discoverService(CBUUID(string: "180D"))
-  let measurement = try await device.discoverCharacteristic(CBUUID(string: "2A37"), for: service)
-  _ = try await device.discoverCharacteristic(CBUUID(string: "2A39"), for: service)
-  _ = try await device.setNotifyValue(true, for: measurement)
-  return measurement
-}
-```
-
-That example assumes the device exposes both fields. Follow `await measurement.value.stream` for its cached reading and updates. To collect every update from the start, get the stream before enabling notifications. Have the session owner disable notifications when finished. Watch `device.connectionState.stream` separately. On disconnect, cancel the reader even if you still hold the characteristic. Waiting for the value stream to end can stall reconnection. After reconnecting, rediscover the characteristic, start a new reader and enable notifications again. A successful disable returns `false`, the confirmed setting.
-
-Apple delivers [reads and notifications through one callback](https://developer.apple.com/documentation/corebluetooth/cbperipheraldelegate/peripheral%28_%3Adidupdatevaluefor%3Aerror%3A%29-1xyna). A read while subscribed to the same characteristic throws `PeripheralOperationError.readWhileNotifying`. Finish pending reads before changing notification state. If an outside subscription change interrupts a read, later reads can throw `.ambiguousRead` until reconnect. Raw delegate access is an escape hatch. Issuing competing commands or replacing delegates defeats request matching.
+Up to 256 commands without response can wait for room per device. If the effect matters, check the device's own reply. Split a larger message only if its protocol defines how to reassemble it.
 
 ## Session rules
 
-- **Discovery.** The singular helpers and UUID dictionaries use the first matching instance. For repeated UUIDs, use `discoverServiceInstances` and `discoverCharacteristicInstances`. Keep the returned handles. Discover fresh handles after service invalidation or reconnect.
-- **RSSI.** While scanning, the central delegate receives `rssi` in `centralManager(_:didDiscover:advertisementData:rssi:)`. On a connected device, `try await device.readRSSI()` requests a fresh reading. Follow `await device.rssi.stream` for results of those requests.
-- **Connection retries.** Wait for `.disconnected` or `.failedToConnect` before retrying. The first terminal result wins. The manager ignores outcomes already captured before the retry started. Core Bluetooth supplies no attempt identifier for an old callback first delivered after a retry begins. Explicit cancellation takes precedence over a simultaneous automatic reconnect. The legacy delegate still receives the framework's original flags.
-- **Cancellation.** Cancelling a waiter releases it. An issued command can still take effect. A late reply must be consumed before another command sharing that callback can start. Set application deadlines and disconnect if a device stops replying. Disconnect fails outstanding operations.
-- **Callback overflow.** The peripheral accepts up to 4,096 pending callbacks. After `.callbackOverflow`, the link can still report `.connected` even though the session can no longer process commands. Call `cancelPeripheralConnection`, wait for `.disconnected` or `.failedToConnect`, then connect and rediscover. Calling `connect` on the existing link only subscribes to its state.
-- **Scan pressure.** The scan stream keeps the newest 64 elements. The central can also drop advertisements when 256 are already queued. Ending the scan frees its queued advertisement slots immediately. `peripheralsScanned.current` holds unique accepted devices for the current or most recent scan.
-- **Restoration.** Pass a delegate and restoration options to the initializer. Record identifiers in `willRestoreState`, wait for `.poweredOn` and retrieve the devices through the same manager. Rediscover their services.
+- Discover fresh services and characteristics after reconnecting or invalidation. For repeated UUIDs, use the [instance methods](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/Extensions/Peripheral.md#discover-an-instance).
+- Finish reads before enabling notifications. Apple delivers both through one callback, so reading a notifying characteristic throws `.readWhileNotifying`.
+- Cancelling a wait cannot undo a command already sent. Before retrying a connection, wait for `.disconnected` **or** `.failedToConnect`. [Handling errors](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/ErrorHandling.md)
+- A streaming scan keeps the newest 64 pending results. Use `peripheralsScanned` for a unique list. [Background scanning and restoration](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/Extensions/CentralManager.md)
 
-## Adapter limits
+## Install
 
-The original `discoverIncludedServices(_:for:)` is a compatibility placeholder and does nothing. `Descriptor` still names a raw `CBMDescriptor`. Use `withCBPeripheral` and the existing delegate for operations outside this API. Keep the library's underlying delegate installed.
+In Xcode, add [AsyncCoreBluetooth](https://github.com/meech-ward/AsyncCoreBluetooth.git) from 1.0.0 up to the next major version and link the `AsyncCoreBluetooth` product. In SwiftPM, use these entries in your package and target dependencies.
 
-For a simulated service with no children, pass `includedServices: []` and `characteristics: []` explicitly. The pinned mock can omit a discovery callback entirely when the corresponding list is nil. For a device shared by multiple simulated apps, configure retrieval and provide a delegate that supports other clients remaining connected.
+```swift
+.package(url: "https://github.com/meech-ward/AsyncCoreBluetooth.git", from: "1.0.0")
+```
 
-## Verify
+```swift
+.product(name: "AsyncCoreBluetooth", package: "AsyncCoreBluetooth")
+```
 
-From this folder, run `swift test -c release -j 2`. The suite uses simulated devices. The examples in this folder target Apple Swift 6.4.
+Add [`NSBluetoothAlwaysUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsbluetoothalwaysusagedescription) to your app's Info.plist. Enable Bluetooth under App Sandbox for a sandboxed Mac app. If you also depend directly on AsyncObservable, use 1.x for both packages.
+
+The package targets Swift 6, iOS 17, macOS 14, watchOS 10, tvOS 17 and visionOS 2. Clients linked for all five with Apple Swift 6.4. The Mac suite also ran with Apple Swift 6.3.3. Earlier compilers and the oldest OS versions remain unverified.
+
+## Test without a device
+
+The simulator uses [Nordic's CoreBluetoothMock](https://github.com/nordicsemi/IOS-CoreBluetooth-Mock/tree/1.1.2). Use `CentralManager(forceMock: true)` to request it in tests. Run `swift test -c release -j 2` from the package directory. Check the [mock migration](MIGRATION.md#update-mock-clients) if you depend on the old fork.
+
+[SwiftUI examples](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/SwiftUIIntegration.md) · [DocC guides](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/AsyncCoreBluetooth.md) · [Changes](CHANGELOG.md)

@@ -17,6 +17,21 @@ A streaming scan returns the newest 64 pending discoveries. Use
 the list. The manual scan API leaves the scan running until ``stopScan()`` or
 a loss of Bluetooth availability.
 
+The manager can queue up to 256 advertisements for processing. It drops
+new arrivals while the queue is full. Stopping a scan frees those slots.
+In the foreground, the allow-duplicates option lets you receive multiple
+reports from one device. The device list stays unique.
+
+### Scan in the background
+
+For a standard iOS background scan, enable `bluetooth-central`, specify the
+service UUIDs to look for and expect iOS to ignore the allow-duplicates option.
+
+On iOS 26 and later, [Apple documents a Live Activity exception](https://developer.apple.com/documentation/corebluetooth).
+Start your manager with `await central.start()` and start a Live Activity before your app
+goes into the background. The system can then allow foreground scanning privileges,
+including an unfiltered scan and duplicate reports. Neither mode guarantees every advertisement.
+
 ### Receive advertisement and restoration data
 
 Supply a delegate to ``init(delegate:queue:options:forceMock:)``. Its discovery

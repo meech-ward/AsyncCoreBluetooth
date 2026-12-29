@@ -7,13 +7,25 @@ import Foundation
 /// duration of your Bluetooth work. Wait for `.poweredOn` before sending commands.
 ///
 /// ```swift
-/// let manager = CentralManager()
-/// for await state in await manager.start() {
-///   guard state == .poweredOn else { continue }
-///   for await device in try await manager.scanForPeripheralsStream(withServices: nil) {
+/// import AsyncCoreBluetooth
+/// import AsyncObservable
+/// import CoreBluetooth
+/// import CoreBluetoothMock
+///
+/// @MainActor
+/// func findMonitors(using manager: CentralManager) async throws {
+///   let state = await manager.start().first { @Sendable in
+///     $0 != .unknown && $0 != .resetting
+///   }
+///   try Task.checkCancellation()
+///   guard state == .poweredOn else { throw CentralManagerError.notPoweredOn }
+///
+///   let service = CBUUID(string: "180D")
+///   let devices = try await manager.scanForPeripheralsStream(withServices: [service])
+///   for await device in devices {
 ///     print(device.identifier)
 ///   }
-///   break
+///   try Task.checkCancellation()
 /// }
 /// ```
 public actor CentralManager {
@@ -28,6 +40,7 @@ public actor CentralManager {
 
   // CBM's native adapter reads and changes its peripheral cache both from
   // callbacks and from commands. Use one serial queue for both.
+  /// The serial executor shared by this manager and its peripherals.
   public nonisolated var unownedExecutor: UnownedSerialExecutor {
     executor.asUnownedSerialExecutor()
   }
@@ -146,8 +159,8 @@ public actor CentralManager {
   ///
   /// Cancellation while waiting for a result, or releasing the stream and its
   /// iterators, lets the next scan start immediately. If you keep the stream after leaving a loop,
-  /// call ``stopScan()`` explicitly. Passing the allow-duplicates option yields
-  /// repeated advertisements without duplicating the device in the list.
+  /// call ``stopScan()`` explicitly. In the foreground, enabling duplicates can
+  /// report a device repeatedly. It still appears only once in the list.
   /// - Throws: `CentralManagerError.notPoweredOn`, `CentralManagerError.alreadyScanning`,
   ///   or `CancellationError` if the task was already cancelled.
   public func scanForPeripheralsStream(withServices services: [CBUUID]?, options: [String: Any]? = nil) throws -> AsyncStream<Peripheral> {
@@ -231,7 +244,8 @@ public actor CentralManager {
 
   /// Starts a local connection and returns its current and subsequent states.
   /// Repeated calls while connecting, connected or disconnecting only subscribe.
-  /// Canceling the observer leaves the connection intact.
+  /// A connection attempt has no timeout. Cancelling an observer stops its wait.
+  /// Call ``cancelPeripheralConnection(_:)`` to stop the attempt or disconnect.
   ///
   /// Passing a handle from another manager returns a single `.failedToConnect`
   /// with `.unknownDevice`. Retrieve its identifier from this manager first.

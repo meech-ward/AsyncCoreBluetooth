@@ -1,4 +1,5 @@
 import AsyncCoreBluetooth
+import AsyncObservable
 import SwiftUI
 
 @MainActor

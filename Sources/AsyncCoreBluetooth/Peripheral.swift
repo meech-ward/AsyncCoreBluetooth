@@ -4,24 +4,23 @@ import AsyncObservable
 import DequeModule
 import Foundation
 
-/// The possible states of a peripheral connection.
+/// A device's local connection to a central manager.
 ///
-/// The connection state transitions typically follow these patterns:
-/// - Normal connection: `.disconnected` → `.connecting` → `.connected`
-/// - Normal disconnection: `.connected` → `.disconnecting` → `.disconnected`
-/// - Failed connection: `.disconnected` → `.connecting` → `.failedToConnect`
-/// - Unexpected disconnection: `.connected` → `.disconnected(error)`
-///
-/// You can observe these state changes using the peripheral's `connectionState` property.
+/// Observe ``Peripheral/connectionState`` to distinguish a failed attempt
+/// from a connection that ended after the device was ready.
 public enum PeripheralConnectionState: Equatable, Sendable {
+  /// No active connection. The error is nil initially and may be nil after a disconnect.
   case disconnected(CBError?)
+  /// The manager has requested a connection.
   case connecting
+  /// The device is ready for service discovery.
   case connected
+  /// The manager has requested cancellation of an attempt or an active connection.
   case disconnecting
+  /// The attempt failed. Inspect the associated error before retrying.
   case failedToConnect(CBError)
 
-  /// Returns a string representation of the connection state.
-  /// - Returns: A human-readable string describing the current state.
+  /// A short label that includes the error's localized description when available.
   public var description: String {
     switch self {
     case .disconnected(let error):
@@ -68,6 +67,7 @@ public actor Peripheral: Identifiable, Hashable {
 
   // Commands and callbacks share the central manager's serial queue.
   private nonisolated let executor: BluetoothExecutor
+  /// The serial executor shared with the manager that owns this peripheral.
   public nonisolated var unownedExecutor: UnownedSerialExecutor {
     executor.asUnownedSerialExecutor()
   }

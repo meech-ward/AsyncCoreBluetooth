@@ -13,7 +13,9 @@ it to its child views instead.
 
 ```swift
 import AsyncCoreBluetooth
+import AsyncObservable
 import CoreBluetooth
+import CoreBluetoothMock
 import SwiftUI
 
 @MainActor
@@ -36,11 +38,25 @@ struct BatteryBrowser: View {
       message = nil
       for await state in await central.start() {
         guard !Task.isCancelled else { return }
-        guard state == .poweredOn else {
-          message = "Bluetooth is unavailable"
+        switch state {
+        case .poweredOn:
+          message = nil
+        case .unknown, .resetting:
+          message = nil
+          continue
+        case .poweredOff:
+          message = "Turn on Bluetooth to find devices."
+          continue
+        case .unauthorized:
+          message = "Allow Bluetooth access in Settings."
+          continue
+        case .unsupported:
+          message = "This device doesn't support Bluetooth."
+          continue
+        @unknown default:
+          message = "Bluetooth is unavailable."
           continue
         }
-        message = nil
         do {
           let scan = try await central.scanForPeripheralsStream(
             withServices: [CBUUID(string: "180F")]
@@ -81,6 +97,7 @@ in `body`. SwiftUI tracks each property it reads.
 
 ```swift
 import AsyncCoreBluetooth
+import AsyncObservable
 import SwiftUI
 
 @MainActor

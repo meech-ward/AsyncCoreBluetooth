@@ -31,10 +31,8 @@ and read with cleanup, see <doc:AsyncCoreBluetoothSample>.
 ### Central and peripheral
 
 - ``CentralManager``
-- ``AdvertisementDataValue``
 - ``Peripheral``
 - ``PeripheralConnectionState``
-- ``PeripheralBLEState``
 
 ### Services and attributes
 
@@ -50,6 +48,11 @@ and read with cleanup, see <doc:AsyncCoreBluetoothSample>.
 - ``ServiceError``
 - ``CharacteristicError``
 - ``AsyncCoreBluetoothError``
+
+### Compatibility types
+
+- ``AdvertisementDataValue``
+- ``PeripheralBLEState``
 
 ### Tutorial
 

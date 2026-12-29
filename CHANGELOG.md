@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [Migrate direct mock clients](MIGRATION.md#update-mock-clients) to Nordic CoreBluetoothMock 1.1.2. Swift Collections accepts 1.x releases from 1.1.6.
 - `setNotifyValue` returns the confirmed state, including `false` after disable. UUID dictionaries select the first match. Explicit reads on a notifying characteristic throw `PeripheralOperationError.readWhileNotifying`.
+- Scan options now reach Core Bluetooth. 0.3.3 accepted them and ignored them. If you already pass the allow-duplicates option, a foreground scan can now report the same device repeatedly.
 - A scan keeps the newest 64 pending results. Writes without response queue until the radio has room. The queue holds 256 pending commands. Check `characteristic.error` for local failures on live attributes.
 
 ## [0.3.3] - 2025-06-16
@@ -60,6 +61,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Remove nonisolated lazy property from Peripheral actor
 
-## [0.1.x] - 2024-XX-XX
+## [0.1.x]
 
 - Initial releases with core functionality

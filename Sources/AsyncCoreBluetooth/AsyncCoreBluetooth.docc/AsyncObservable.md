@@ -6,9 +6,13 @@ Read the last known value, follow state changes, or subscribe to a characteristi
 
 ### Read a snapshot
 
-Use `current` to inspect the latest value without waiting for another callback.
-The `stream` property creates an independent subscription. From another actor, await the property once to obtain its read handle. Both reads are synchronous on the handle. SwiftUI reads `observable` on the main actor. It reads the same
-storage as `current`, even when a display refresh is pending. Each read requests
+Use `current` to inspect the latest value. Use `stream` to start an independent
+subscription. From another actor, obtain a read handle once with
+`let reading = await characteristic.value`. Accessing `reading.current` and
+`reading.stream` is then synchronous.
+
+In a SwiftUI view, read `observable` on the main actor. It uses the same
+storage as `current`, even while a refresh is pending. Reading it requests
 a future invalidation. SwiftUI can combine several updates in one refresh.
 After the last read there can be one final invalidation.
 
@@ -18,6 +22,7 @@ change together, store them as one snapshot in the model that owns them.
 
 ```swift
 import AsyncCoreBluetooth
+import AsyncObservable
 import Foundation
 
 nonisolated func cachedValue(of characteristic: Characteristic) async -> Data? {
@@ -55,6 +60,10 @@ a cached value first. Each successful callback then supplies a value, even
 if the bytes equal the previous sample.
 
 ```swift
+import AsyncCoreBluetooth
+import AsyncObservable
+import Foundation
+
 nonisolated func listen(to field: Characteristic, on device: Peripheral) async throws {
   let readings = await field.value.stream
   guard try await device.setNotifyValue(true, for: field) else { return }
