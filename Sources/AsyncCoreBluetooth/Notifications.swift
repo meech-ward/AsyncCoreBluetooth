@@ -14,7 +14,7 @@ extension Peripheral {
 
   /// Follow a characteristic on this device's existing or pending connection.
   /// Use connect first to await the original attempt and its error. Joining an idle
-  /// device throws notConnected. Only a system reconnect resumes delivery.
+  /// device throws notConnected. After a drop, only a system reconnect resumes delivery.
   ///
   /// A clean requested disconnect ends the loop. An unexpected final drop
   /// throws the reported error or PeripheralConnectionError.disconnectedWhileWorking.
@@ -27,7 +27,9 @@ extension Peripheral {
   /// Accepted packets drain in order before an upstream error. A full reader throws
   /// Characteristic.PacketError.overflow. Gaps are possible. Nothing is replayed.
   /// A switch already on at discovery is observed passively. Stopping the loop
-  /// leaves it on. A separate, manual enable after discovery remains exclusive.
+  /// leaves it on. A manual enable before the first attachment remains exclusive.
+  /// An attached group keeps its place while it rediscovers a unique replacement
+  /// after a service change or system reconnect.
   /// Use explicit discovery and setNotifyValue for duplicate IDs or when a write
   /// needs a confirmed listener first. Creating this sequence doesn't register one.
   /// A failed final disable can outlive the loop. A new reader receives that failure
@@ -138,14 +140,40 @@ extension Peripheral {
   private var readers: [UUID: Packets.Continuation] = [:]
   private var pending: PendingRestoration?
   private var field: Characteristic?
+  private var hasAttached = false
   private var closing = false
   private var busy = false
 
   init(_ path: NotificationPath) { self.path = path }
 
+  func attach(_ target: Characteristic) {
+    field = target
+    hasAttached = true
+    target.notificationGroup = self
+  }
+
+  // The replacement becomes visible before the worker can attach to it.
+  // A service change can replace a handle even when the session stays the same.
+  func isRecovering(_ service: Service, in services: [Service]) -> Bool {
+    hasAttached && field?.isValid != true && ambiguity(of: service, in: services) == nil
+  }
+
+  // Only a unique top-level path belongs to managed discovery. A concurrent
+  // discovery can add another instance while we await the characteristics.
+  private func ambiguity(of service: Service, in services: [Service]) -> Peripheral.NotificationError? {
+    let matches = services.filter { $0.uuid == path.service }
+    guard matches.count == 1, matches.first === service else { return .ambiguousService }
+    guard service.currentCharacteristics.count(where: { $0.uuid == path.field }) == 1 else {
+      return .ambiguousCharacteristic
+    }
+    return nil
+  }
+
   fileprivate func join(on device: Peripheral, capacity: Int) -> Packets {
     let (stream, sink) = Packets.makeStream(bufferingPolicy: .bufferingOldest(capacity))
     let id = UUID()
+    // A reader can replace the last one before the disable task gets a turn.
+    if readers.isEmpty, !closing, field?.isValid == true { hasAttached = true }
     readers[id] = sink
     sink.onTermination = { [weak self, weak device] _ in
       Task { @BluetoothActor in
@@ -169,6 +197,7 @@ extension Peripheral {
   }
 
   private func finishReaders(_ error: (any Error)?) {
+    hasAttached = false
     pending = nil
     let sinks = readers.values
     readers.removeAll()
@@ -268,8 +297,8 @@ extension Peripheral {
     let fields = try await link.discoverCharacteristics([path.field], for: service)
     guard !readers.isEmpty else { return }
     guard let target = fields.first else { throw CharacteristicError.unableToFindCharacteristics }
-    guard fields.count == 1 else { throw Peripheral.NotificationError.ambiguousCharacteristic }
     try link.validate(target)
+    if let error = ambiguity(of: service, in: link.peripheral.services.current ?? []) { throw error }
     guard !link.peripheral.notificationChanges.hasPending(for: target.characteristic) else {
       throw PeripheralOperationError.notificationChangeInProgress
     }
@@ -283,8 +312,7 @@ extension Peripheral {
     adopt(target, on: link.peripheral)
     guard !readers.isEmpty else { return }
     // Attach before enabling. An early packet may precede the state callback.
-    field = target
-    target.notificationGroup = self
+    attach(target)
     if target.inheritedNotifications { return }
     guard try await link.changeNotifications(true, for: target, owner: self) else {
       throw Peripheral.NotificationError.enableRejected
@@ -325,6 +353,7 @@ extension NotificationGroup {
   func remove(_ id: UUID, on device: Peripheral) {
     guard readers.removeValue(forKey: id) != nil else { return }
     if pending?.request.id == id { pending = nil }
+    if readers.isEmpty { hasAttached = false }
     refresh(on: device)
   }
 

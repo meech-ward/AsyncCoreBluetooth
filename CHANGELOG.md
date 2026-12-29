@@ -18,6 +18,7 @@ See [migration from 0.3.3 or 1.x](MIGRATION.md) for source and runtime changes.
 
 ### Fixed
 
+- Keep an established notification loop alive while rediscovering its unique characteristic after a service change or system reconnect. A competing read throws `notificationChangeInProgress` and a manual switch change throws `managedByReader` during recovery.
 - Allow immediate disconnect after callback overflow, even when the queued callbacks have yet to drain.
 
 ### New capabilities

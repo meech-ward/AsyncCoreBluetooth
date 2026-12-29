@@ -93,14 +93,41 @@ struct LinkAndPacketTests {
     await #expect(throws: CentralManager.RequestError.sessionUnavailable) { try await pending.value }
   }
 
-  private func makeMeasurement() -> Characteristic.Publication {
+  private func makeMeasurement(on service: Service? = nil, notifying: Bool = true) -> Characteristic.Publication {
     let raw = CBMutableCharacteristic(
       type: CBUUID(string: "2A37"),
       properties: [.read, .notify],
       value: nil,
       permissions: .readable
     )
-    return Characteristic.Publication(characteristic: raw, service: nil, isNotifying: true)
+    return Characteristic.Publication(characteristic: raw, service: service, isNotifying: notifying)
+  }
+
+  @Test("Recovery claims only a unique replacement after an attached handle expires")
+  func notificationRecovery() {
+    let service = Service.Publication(
+      service: CBMutableService(type: CBUUID(string: "180D"), primary: true),
+      peripheral: nil
+    )
+    let first = makeMeasurement()
+    let replacement = makeMeasurement(on: service.handle, notifying: false)
+    let path = NotificationPath(service: service.handle.uuid, field: first.handle.uuid)
+    let readers = NotificationGroup(path)
+    let services = [service.handle]
+    service.setCharacteristics([replacement.handle])
+
+    #expect(!readers.isRecovering(service.handle, in: services))
+    readers.attach(first.handle)
+    first.invalidate(PeripheralOperationError.invalidated, packetError: PeripheralOperationError.invalidated)
+    #expect(readers.isRecovering(service.handle, in: services))
+
+    // The caller can still select an instance when automatic discovery cannot.
+    let duplicate = makeMeasurement(on: service.handle, notifying: false)
+    service.setCharacteristics([replacement.handle, duplicate.handle])
+    #expect(!readers.isRecovering(service.handle, in: services))
+    service.setCharacteristics([replacement.handle])
+    readers.end(nil)
+    #expect(!readers.isRecovering(service.handle, in: services))
   }
 
   @Test("Two same-UUID handles deliver independent packets, failures and final snapshots")

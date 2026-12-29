@@ -244,7 +244,8 @@ extension Peripheral.Connection {
   ///
   /// Core Bluetooth uses the same callback for reads and notifications.
   /// While notifications are on, this throws `PeripheralOperationError.readWhileNotifying`.
-  /// A pending subscription change throws `PeripheralOperationError.notificationChangeInProgress`.
+  /// While an attached subscription recovers after a service change or system reconnect,
+  /// a competing read throws `PeripheralOperationError.notificationChangeInProgress`.
   /// For the next update, register a packet reader before enabling notifications.
   @discardableResult
   public func readValue(for characteristic: Characteristic) async throws -> Data {
@@ -258,7 +259,16 @@ extension Peripheral.Connection {
       throw PeripheralOperationError.ambiguousRead
     }
     guard characteristic.properties.contains(.read) else { throw PeripheralOperationError.unsupportedProperty }
+    guard !isRecoveringNotifications(for: characteristic) else {
+      throw PeripheralOperationError.notificationChangeInProgress
+    }
     return try await perform(peripheral.reads, for: raw) { $0.cbPeripheral.readValue(for: raw) }
+  }
+
+  private func isRecoveringNotifications(for characteristic: Characteristic) -> Bool {
+    guard let service = characteristic.service else { return false }
+    let path = NotificationPath(service: service.uuid, field: characteristic.uuid)
+    return peripheral.notificationGroups[path]?.isRecovering(service, in: peripheral.services.current ?? []) == true
   }
 
   /// Enables or disables notifications or indications.
@@ -273,6 +283,8 @@ extension Peripheral.Connection {
   /// can leave notifications enabled. Read ``Characteristic/isNotifying`` for the latest state.
   /// A pending subscription change must finish first. A pending read blocks a change.
   /// A managed loop that enabled this switch owns it through asynchronous cleanup.
+  /// While the loop recovers its unique path, manual changes throw
+  /// `Peripheral.NotificationError.managedByReader`.
   /// You can still stop a switch that was already on at discovery.
   public func setNotifyValue(_ enabled: Bool, for characteristic: Characteristic) async throws {
     let observed = try await changeNotifications(enabled, for: characteristic, owner: nil)
@@ -287,8 +299,9 @@ extension Peripheral.Connection {
     owner: NotificationGroup?
   ) async throws -> Bool {
     try validate(characteristic)
-    guard characteristic.notificationGroup === owner || characteristic.inheritedNotifications else {
-      throw Peripheral.NotificationError.managedByReader
+    if !characteristic.inheritedNotifications {
+      guard characteristic.notificationGroup === owner, owner != nil || !isRecoveringNotifications(for: characteristic)
+      else { throw Peripheral.NotificationError.managedByReader }
     }
     let raw = characteristic.characteristic
     guard !peripheral.notificationChanges.hasPending(for: raw) else {

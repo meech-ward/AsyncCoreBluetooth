@@ -137,7 +137,9 @@ Omit options to join an existing attempt with its current settings. Explicit `Co
 
 A connection belongs to one session. A disconnect can interrupt any command. After reconnecting, rediscover services and characteristics with the new connection. Commands are never replayed.
 
-The `notifications(for:in:)` loop follows a **system reconnect**, rediscovers the characteristic and resumes delivery. A clean requested disconnect ends the loop. An unexpected final drop throws the reported error or `PeripheralConnectionError.disconnectedWhileWorking` if Core Bluetooth provides no reason. Powering off Bluetooth ends the session even with `autoReconnect`. Wait for `.poweredOn`, retrieve or rediscover the peripheral, connect again and start a new loop. A later manual connection also needs a new loop. Use device sequence numbers to detect missed measurements during an outage.
+The `notifications(for:in:)` loop follows a **system reconnect**. Delivery resumes when the loop rediscovers the characteristic and restores its subscription. A clean requested disconnect ends the loop. An unexpected final drop throws the reported error or `PeripheralConnectionError.disconnectedWhileWorking` if Core Bluetooth provides no reason. Powering off Bluetooth ends the session even with `autoReconnect`. Wait for `.poweredOn`, retrieve or rediscover the peripheral, connect again and start a new loop. A later manual connection also needs a new loop. Use device sequence numbers to detect missed measurements during an outage.
+
+**Which session delivered this packet?** The managed loop yields `Data`. A packet buffered on the previous connection can arrive after `device.connectionState.current` shows the new one. If you need the originating session, discover the characteristic on a single `connection` and register `let packets = characteristic.packets()` before enabling notifications. In that loop, use `try await save(packet, connection.session)` even while draining buffered packets. After a reconnect, repeat discovery and registration on the new connection.
 
 ## Notifications and command replies
 
@@ -153,7 +155,13 @@ try await connection.setNotifyValue(true, for: characteristic)
 try await connection.writeValueWithResponse(command, for: control)
 ```
 
-Match a response in `replies` to the command using the device protocol. The manual owner also disables the switch when finished. `packets()` registers immediately and includes successful reads. Core Bluetooth shares one callback for reads and notifications, so a read on a notifying characteristic throws `.readWhileNotifying`. In the other direction, starting managed notifications while a read is outstanding can fail with `.readInProgress`. Finish the read before subscribing.
+Match a response in `replies` to the command using the device protocol. The manual owner also disables the switch when finished. `packets()` registers immediately and includes successful reads. Core Bluetooth shares one callback for reads and notifications, so a read on a notifying characteristic throws `.readWhileNotifying`. In the other direction, starting managed notifications while a read is outstanding can fail with `.readInProgress`. Wait for the read to finish before subscribing. Cancelling the caller can leave the device’s reply outstanding. A new subscription can still fail with `.readInProgress` until that reply arrives or the session ends.
+
+After its first attachment, a managed subscription keeps its place while it rediscovers a unique replacement after a service change or system reconnect. During recovery, a competing read throws `.notificationChangeInProgress` and a manual switch request throws `.managedByReader`. Once notifications are on, reads throw `.readWhileNotifying`. A switch already on at discovery stays under manual control.
+
+Rediscovery is bounded. If the service or characteristic is missing, the loop ends with the discovery error. If the service changes again during setup, the loop retries an invalidated setup once. A second invalidation ends it with `.invalidated`. Start a fresh loop when the device is ready.
+
+**Need the current reading after reconnecting?** Some devices only send a notification when the value changes. For a read on every connection, manage the subscription on that connection. Read first, register `packets()`, then enable notifications. Changes during that gap can be missed. If switching from managed delivery, end every reader and confirm notifications are off on the current handle before reading. A subscription that was already on at discovery needs a manual disable.
 
 A manual reader belongs to one characteristic on one link. After the accepted packets drain, a clean local disconnect ends the loop. A dropped link throws its Core Bluetooth error, or `PeripheralConnectionError.disconnectedWhileWorking` when no reason is available. Service invalidation and new readers on expired handles throw `PeripheralOperationError.invalidated`. A system reconnect needs a new handle and a new manual reader. Use `notifications(for:in:)` if you want that recovery handled for you.
 

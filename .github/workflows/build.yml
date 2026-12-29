@@ -38,7 +38,7 @@ jobs:
               echo "GIT_CONFIG_VALUE_$index=$url"
             } >> "$GITHUB_ENV"
           }
-          preview AsyncObservable d4a9dda21083a9092e69b1c1f328be8296bb927d 0
+          preview AsyncObservable 5a0a38f4596a6847a20179507524b82f21ad6a08 0
           echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
       - run: swift format lint --strict --configuration .swift-format --recursive Package.swift Sources Tests Examples
       - run: swift test
@@ -51,7 +51,7 @@ jobs:
           import json
           from pathlib import Path
           expected = {
-              "AsyncObservable": "d4a9dda21083a9092e69b1c1f328be8296bb927d",
+              "AsyncObservable": "5a0a38f4596a6847a20179507524b82f21ad6a08",
           }
           for lock in ['Package.resolved', 'Examples/Package.resolved']:
               pins = {p["identity"]: p for p in json.loads(Path(lock).read_text())["pins"]}
