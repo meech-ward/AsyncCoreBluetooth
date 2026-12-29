@@ -2,38 +2,40 @@ import CoreBluetooth
 import Foundation
 
 extension Peripheral {
+  /// A notification subscription could not start, change or continue.
   public enum NotificationError: Error, Equatable {
+    /// More than one instance matched. Discover the exact service and characteristic and use `packets()`.
     case ambiguousService, ambiguousCharacteristic
+    /// For `alreadyNotifying`, use `packets()` with the existing switch. For `managedByReader`,
+    /// stop the managed readers before changing the switch manually.
     case alreadyNotifying, managedByReader
     /// An enable completed without a Core Bluetooth error but reported notifications off.
     case enableRejected
     /// A disable completed without a Core Bluetooth error but reported notifications on.
     case disableRejected
+    /// The device stopped notifying while a reader was listening.
     case stopped
   }
 
-  /// Follow a characteristic on this device's existing or pending connection.
-  /// Use connect first to await the original attempt and its error. Joining an idle
-  /// device throws notConnected. After a drop, only a system reconnect resumes delivery.
+  /// Follow a unique characteristic across service changes and system reconnects.
   ///
-  /// A clean requested disconnect ends the loop. An unexpected final drop
-  /// throws the reported error or PeripheralConnectionError.disconnectedWhileWorking.
-  /// Each loop starts listening on its first next() and has its own bounded buffer.
-  /// Readers of the same unique service and characteristic share one subscription.
-  /// Leaving a loop removes its reader. The last reader requests a disable only
-  /// if the library enabled notifications on this connection. It never disconnects.
-  /// A cancelled task gets CancellationError when it asks for the next packet,
-  /// even if a packet is buffered, or if cancellation interrupts the wait.
-  /// Accepted packets drain in order before an upstream error. A full reader throws
-  /// Characteristic.PacketError.overflow. Gaps are possible. Nothing is replayed.
-  /// A switch already on at discovery is observed passively. Stopping the loop
-  /// leaves it on. A manual enable before the first attachment remains exclusive.
-  /// An attached group keeps its place while it rediscovers a unique replacement
-  /// after a service change or system reconnect.
-  /// Use explicit discovery and setNotifyValue for duplicate IDs or when a write
-  /// needs a confirmed listener first. Creating this sequence doesn't register one.
-  /// A failed final disable can outlive the loop. A new reader receives that failure
-  /// if the characteristic is still enabled. Use setNotifyValue to take manual control.
+  /// Connect first to receive the initial attempt’s error. A reader can join a
+  /// pending connection. On an idle device it throws `notConnected`.
+  ///
+  /// Each loop starts listening on its first `next()`. Readers share a subscription
+  /// and have separate buffers. They receive buffered packets before an upstream
+  /// error or `Characteristic.PacketError.overflow`. Gaps are possible during recovery.
+  /// Cancelling a waiting task or its next pull throws `CancellationError`, even
+  /// with buffered packets. A clean requested disconnect ends the loop. A final
+  /// unexpected drop throws the reported error or `PeripheralConnectionError.disconnectedWhileWorking`.
+  ///
+  /// Leaving the loop removes that reader and keeps the connection. The last reader
+  /// requests a disable only if the library enabled this switch on the current link.
+  /// A switch already on at discovery stays on. A failed disable can reach the
+  /// next reader if the switch still appears on.
+  ///
+  /// Use `packets()` and `setNotifyValue` for duplicate IDs, manual switches or
+  /// commands that need a confirmed listener. See <doc:Notifications> for examples.
   public nonisolated func notifications(
     for characteristic: BluetoothUUID,
     in service: BluetoothUUID,

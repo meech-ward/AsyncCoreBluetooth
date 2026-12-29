@@ -14,31 +14,31 @@ struct RestorationRequest: Sendable {
 }
 
 extension CentralManager {
+  /// A reservation for notifications at relaunch could not be made or consumed.
   public enum RestorationError: Error, Equatable {
+    /// Set a restoration identifier and reserve each subscription once before starting the manager.
+    /// Use a single iterator. If iteration throws `notRestored`, choose whether to connect again.
     case missingIdentifier, alreadyStarted, alreadyRequested, alreadyConsumed, notRestored
   }
 
-  /// Reserve one already-subscribed path before start(). The caller must know
-  /// the saved peripheral ID. Keep the central alive and use one consuming task.
+  /// Reserve early packets from a known subscription before calling `start()`.
   ///
-  /// The first iterator claims the reserved packets. Another iterator fails
-  /// with alreadyConsumed. Use Peripheral.notifications for other readers.
-  /// Cancelling a pending or buffered next() throws CancellationError.
+  /// Supply the saved peripheral identifier and keep the manager alive while
+  /// reading. Registration happens immediately. The first iterator claims the
+  /// packets. A second iterator fails with `alreadyConsumed`. Additional readers
+  /// can use `Peripheral.notifications` for subsequent packets.
   ///
-  /// Leaving the loop removes the reader even if the app keeps this sequence.
-  /// Notifications inherited from iOS stay on. If the library enables them
-  /// after a reconnect, the last reader leaving requests a disable.
-  /// Use setNotifyValue on the connection for explicit control.
+  /// The library holds early packets until it verifies the same unique subscription.
+  /// A full staging buffer fails without delivering unverified data. A cold launch
+  /// or absent subscription throws `notRestored` during iteration. Missing or
+  /// ambiguous attributes report the corresponding discovery error. The library
+  /// never scans, connects, reads or enables a switch to recreate a missing path.
   ///
-  /// Registration is eager, even if iteration begins later. Hold early
-  /// packets until discovery verifies the same unique native subscription.
-  /// A cold launch or absent subscription throws notRestored on iteration.
-  /// A missing or ambiguous attribute reports the corresponding discovery error.
-  /// A full staging buffer fails without releasing any unverified packets.
-  ///
-  /// After adoption, follow the same live updates and system reconnects as
-  /// Peripheral.notifications. Ordinary readers never get the startup prefix.
-  /// No scan, connect, read or initial enable is issued to recreate a missing path.
+  /// After verification the reader follows system reconnects. Cancelling a pending
+  /// or buffered `next()` throws `CancellationError`. Leaving the loop removes the
+  /// reader even if the app keeps the sequence. An inherited switch stays on.
+  /// If the library enables it on a new link, the last reader requests a disable.
+  /// Use `setNotifyValue` for explicit control. See <doc:Restoration>.
   public func restoredNotifications(
     for characteristic: BluetoothUUID,
     in service: BluetoothUUID,

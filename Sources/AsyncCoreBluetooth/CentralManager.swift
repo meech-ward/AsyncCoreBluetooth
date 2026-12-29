@@ -6,7 +6,9 @@ import Foundation
 /// One discovery callback. The data and signal strength belong to this report.
 /// Keep the peripheral to share its live handle across discoveries.
 public struct Advertisement: Sendable {
+  /// The device that sent the advertisement. Keep it to connect later.
   public let peripheral: Peripheral
+  /// The recognized fields in this particular report.
   public let advertisementData: [AdvertisementDataValue]
   /// Signal strength in dBm, or nil when Core Bluetooth supplied 127.
   public let rssi: Int?
@@ -29,21 +31,24 @@ public struct AdvertisementScan: AsyncSequence, Sendable {
   }
 }
 
-/// Discovers and connects to Bluetooth peripherals. Keep this manager alive for the
-/// duration of your Bluetooth work. Wait for `.poweredOn` before sending commands.
+/// Discovers and connects to Bluetooth peripherals.
+///
+/// Keep one manager alive for as long as your app uses its devices. Pass it to
+/// the screens that share those connections. Wait for `.poweredOn` before scanning.
 ///
 /// ```swift
 /// import AsyncCoreBluetooth
 /// import CoreBluetooth
 ///
-/// let manager = await CentralManager()
-/// defer { withExtendedLifetime(manager) {} }
-/// for await state in (await manager.start()).latestValues {
-///   guard state == .poweredOn else { continue }
-///   for await device in try await manager.scanForPeripheralsStream(withServices: nil) {
-///     print(device.identifier)
+/// func listDevices(using manager: CentralManager) async throws {
+///   for await state in (await manager.start()).latestValues {
+///     if state == .unknown || state == .resetting { continue }
+///     guard state == .poweredOn else { throw CentralManagerError.notPoweredOn }
+///     for await device in try await manager.scanForPeripheralsStream(withServices: nil) {
+///       print(device.identifier)
+///     }
+///     return
 ///   }
-///   break
 /// }
 /// ```
 @BluetoothActor public final class CentralManager {
@@ -151,13 +156,13 @@ public struct AdvertisementScan: AsyncSequence, Sendable {
     invalidCapacity: HistoryError.invalidCapacity
   )
 
-  /// Future processed events in order. Subscribe before start() for startup events.
-  /// Each reader drains the accepted prefix before throwing HistoryError.overflow
-  /// if its buffer fills. If an active scan exceeds the 256 pending advertisement
-  /// limit, every active reader drains its prefix then throws
-  /// HistoryError.advertisementOverflow. A scan started by scanForAdvertisements
-  /// ends on loss. Other scans and radio commands continue.
-  /// Explicitly stopping a scan discards that scan's pending discoveries.
+  /// Follow future manager events in order. Subscribe before `start()` for startup events.
+  ///
+  /// A slow reader drains its buffer before throwing `HistoryError.overflow`.
+  /// If more than 256 advertisements await processing, every active reader
+  /// drains its buffer and throws `HistoryError.advertisementOverflow`.
+  /// This ends an advertisement scan. Other scans and radio commands continue.
+  /// Stopping a scan explicitly discards discoveries still awaiting processing.
   public func events(capacity: Int = 64) -> AsyncThrowingStream<CentralEvent, any Error> {
     eventsWriter.subscribe(capacity: capacity)
   }
@@ -194,6 +199,8 @@ public struct AdvertisementScan: AsyncSequence, Sendable {
   /// This scan clears ``peripheralsScanned`` and leaves it empty. Keep the handles you need.
   /// Use one consumer. Request duplicates for sensors that change without connecting.
   /// The system controls which callbacks arrive. All delivered repeats count toward capacity.
+  /// Ordinary iOS background scans require service IDs and ignore `allowDuplicates`.
+  /// See <doc:Scanning> for the iOS 26 Live Activity exception.
   /// Call ``AdvertisementScan/stop()`` if you break early and keep the scan. Stopping lets the reader
   /// drain buffered reports. Cancelling a waiting iterator or releasing the stream and
   /// all its iterators requests cleanup of this scan only.
@@ -349,7 +356,13 @@ public struct AdvertisementScan: AsyncSequence, Sendable {
 
   // MARK: - Connections
 
+  /// A connection or disconnection request the manager could not accept.
+  ///
+  /// For `unknownDevice`, retrieve or rediscover the device with this manager.
+  /// A Bluetooth reset can invalidate an old handle even if its identifier still matches.
   public enum RequestError: Error, Equatable {
+    /// Check that this manager owns the handle and is powered on. Wait for a pending
+    /// disconnect to finish. For `sessionUnavailable`, disconnect before reconnecting.
     case unknownDevice, notPoweredOn, disconnecting, sessionUnavailable
     /// No new request was made. Omit options only if the current configuration is acceptable.
     case conflictingConnectionOptions
@@ -357,8 +370,9 @@ public struct AdvertisementScan: AsyncSequence, Sendable {
     case unknownConnectionOptions
     /// A delay cannot be applied after a request starts.
     case startDelayRequiresNewConnection
+    /// Use a nonnegative duration. Zero requests an immediate start.
     case negativeStartDelay
-    /// A synchronous callback re-entered admission during another transition.
+    /// A synchronous callback made a request while the manager was changing state.
     case transitionInProgress
   }
 
@@ -419,7 +433,8 @@ public struct AdvertisementScan: AsyncSequence, Sendable {
     return result
   }
 
-  /// Request cancellation once. This acknowledges the request, not radio disconnection.
+  /// Ask the manager to end the connection or pending attempt for all its callers.
+  /// Success means it accepted the request. Observe the device’s connection state for completion.
   public func requestDisconnection(from peripheral: Peripheral) throws(RequestError) {
     guard let source = store.source(for: peripheral) else { throw .unknownDevice }
     // Overflow may have stopped capture before the consumer gets its turn.

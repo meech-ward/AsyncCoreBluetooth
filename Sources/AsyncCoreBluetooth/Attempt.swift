@@ -2,10 +2,14 @@ internal import AsyncObservable
 import CoreBluetooth
 
 extension CentralManager {
-  /// Join or start one attempt. Cancelling this wait leaves the connection alone.
+  /// Wait for a usable connection, joining an existing attempt if one is in progress.
+  ///
+  /// Once the request starts, cancelling this wait leaves the attempt running.
+  /// There is no built-in timeout. Call ``requestDisconnection(from:)`` to end it for everyone.
+  ///
   /// Omit options to accept the current configuration. Explicit options must
   /// match a known request. A positive start delay requires a new attempt.
-  /// A result identifies the session at success. A later operation can reject it.
+  /// A disconnect can invalidate the returned connection before your next command.
   public func connect(_ peripheral: Peripheral, options: ConnectionOptions? = nil) async throws -> Peripheral.Connection
   {
     let ticket = try beginAttempt(to: peripheral, options: options)

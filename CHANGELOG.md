@@ -6,9 +6,9 @@ See [migration from 0.3.3 or 1.x](MIGRATION.md) for source and runtime changes.
 
 ### Breaking changes
 
+- `connect` waits for a `Peripheral.Connection`. Session-bound commands use that connection. Connection state, connection requests and disconnection requests have separate APIs.
 - `packets()` reports link loss or service invalidation. Both `packets()` and `notifications(for:in:)` drain accepted values and report unexpected final disconnects even when Core Bluetooth supplies no error. A clean requested disconnect ends normally.
 - The [package](Package.swift) targets Swift 6.4, iOS 18, macOS 15, watchOS 11, tvOS 18 and visionOS 2. It uses Core Bluetooth directly and versioned dependencies. CoreBluetoothMock and the `forceMock` initializer option are gone.
-- `connect` waits for a `Peripheral.Connection`. Session-bound commands use that connection. Connection state, connection requests and disconnection requests have separate APIs.
 - Read current state with `.current`, participate in Observation with `.tracked` or sample the latest state with `.latestValues`. Use dedicated streams for repeated events.
 - Discovery uses `BluetoothUUID` and returns ordered arrays, preserving duplicate instances. Commands validate their handles against the current session.
 - `setNotifyValue` returns `Void` and throws if confirmation fails. Reads on a notifying characteristic throw. Writes without response wait for local transmit capacity and can throw.
@@ -37,9 +37,9 @@ See [migration from 0.3.3 or 1.x](MIGRATION.md) for source and runtime changes.
 
 ## 1.0.0 · Maintenance
 
-The maintenance release keeps the 0.3.3 connection streams, delegate integration and synchronous UI reads. It fixes sibling discovery and notification routing, exposes per-mode write limits and pins Nordic CoreBluetoothMock 1.1.2 and Swift Collections 1.1.6. Direct mock clients must migrate.
+The maintenance release keeps the 0.3.3 connection streams, delegate integration and synchronous UI reads. It fixes sibling discovery and notification routing, exposes per-mode write limits and pins Nordic CoreBluetoothMock 1.1.2. Swift Collections can update within 1.x starting at 1.1.6. Direct mock clients must migrate.
 
-## 0.3.3
+## 0.3.3 · 2025-06-16
 
 Added `Peripheral.withCBPeripheral(fn:)` for closure-based access to the underlying peripheral.
 

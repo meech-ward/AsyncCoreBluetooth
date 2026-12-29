@@ -29,7 +29,7 @@ extension Peripheral.Connection {
     }
   }
 
-  /// Waits for capacity and returns after calling the adapter's write method.
+  /// Waits for local capacity and returns after passing the value to Core Bluetooth.
   /// The device does not acknowledge the command. Up to 256 writes can wait per
   /// peripheral. Cancellation that wins before handoff skips the queued write.
   /// Once handoff starts, the command cannot be withdrawn.

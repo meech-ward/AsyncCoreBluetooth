@@ -12,7 +12,9 @@ import Foundation
 
 /// A Sendable copy of an assigned or full Core Bluetooth UUID.
 public struct BluetoothUUID: Hashable, Sendable {
+  /// The UUID bytes in Core Bluetooth order, most significant byte first.
   public let data: Data
+  /// Copy a native Bluetooth UUID so you can pass it between actors.
   public init(_ source: CBUUID) {
     // Keep the SDK owner alive until its bytes have bridged to Swift.
     data = withExtendedLifetime(source) { source.data }
@@ -46,6 +48,7 @@ public struct BluetoothUUID: Hashable, Sendable {
   /// Use `data` on this value when reading bytes. Avoid chaining `native.data`
   /// on a temporary Core Bluetooth object.
   public var native: CBUUID { CBUUID(data: data) }
+  /// The string representation returned by Core Bluetooth.
   public var uuidString: String { native.uuidString }
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.native == rhs.native }
   public func hash(into hasher: inout Hasher) { hasher.combine(native) }

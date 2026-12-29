@@ -9,7 +9,9 @@ public struct ConnectionOptions: Sendable, Equatable {
   public var autoReconnect: Bool
   /// Request system alerts while the application is suspended.
   public var notifyOnConnection: Bool
+  /// Ask the system to alert the user if the link drops while the app is suspended.
   public var notifyOnDisconnection: Bool
+  /// Ask for a system alert when a notification arrives while the app is suspended.
   public var notifyOnNotification: Bool
   /// Delay the start of the native request. This is not a timeout.
   public var startDelay: Duration
@@ -21,6 +23,7 @@ public struct ConnectionOptions: Sendable, Equatable {
     public var requiresANCS = false
   #endif
 
+  /// Configure a new connection. The default flags are off and the request has no start delay.
   public init(
     autoReconnect: Bool = false,
     notifyOnConnection: Bool = false,

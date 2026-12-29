@@ -14,10 +14,15 @@ import Foundation
 ///
 /// Use connectionTransitions(capacity:) for ordered phases and connectionState for the usable connection.
 public enum PeripheralConnectionPhase: Equatable, Sendable {
+  /// The link is down. This is also the initial phase.
   case disconnected(CBError?)
+  /// A connection attempt or a system reconnect is in progress.
   case connecting
+  /// The radio reported a link. Use `connectionState` to obtain a session for commands.
   case connected
+  /// The manager requested a disconnect and is waiting for it to finish.
   case disconnecting
+  /// An attempt failed before the link was established.
   case failedToConnect(CBError)
 
   /// Returns a string representation of the connection state.
@@ -52,6 +57,8 @@ public enum PeripheralConnectionPhase: Equatable, Sendable {
 /// fresh services and characteristics after reconnecting, even on the same device.
 /// The delegate can buffer 4,096 callbacks. If it fills, the session ends with
 /// `PeripheralOperationError.callbackOverflow` and must be reconnected.
+///
+/// Equality compares identifiers only. An expired handle equals a fresh one for the same device.
 @BluetoothActor public final class Peripheral: Identifiable, Hashable {
   /// The device identifier used to retrieve this peripheral again.
   public nonisolated let identifier: UUID

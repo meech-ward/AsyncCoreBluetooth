@@ -2,6 +2,8 @@
 
 The largest change is where commands live. Keep the `Peripheral` for as long as the app knows the device. Use the `Peripheral.Connection` returned by `connect` for work that belongs to this session. A notification recorder can stay with the device across system reconnects.
 
+**Check dependencies before updating.** The 0.3.3 tag follows the `main` branches of AsyncObservable and IOS-CoreBluetooth-Mock. The tag alone cannot lock those APIs. Preserve a working app's `Package.resolved` and the revisions it records. Do not update the old Bluetooth package's AsyncObservable branch to the new API. For an app staying on 0.3.3, verify a clean build from the known working revisions before making any other dependency changes.
+
 ## If you already moved to 1.0
 
 The connection and state examples below apply to the 1.0 maintenance line too. You can skip the 0.3.3 branch workaround. Update any direct AsyncObservable dependency to 2.x at the same time. Remove direct mock dependencies if nothing else needs them. Check the following changes first.
@@ -23,8 +25,6 @@ Both lines keep the original handle when you discover another characteristic on 
 ## Upgrade the package graph together
 
 The 0.3.3 manifest uses Swift tools 6.0, iOS 17, macOS 14, watchOS 10, tvOS 17 and visionOS 2. The [2.0 package](Package.swift) requires Swift tools 6.4, iOS 18, macOS 15, watchOS 11, tvOS 18 and visionOS 2. It uses current Swift concurrency settings. Bluetooth builds with the plain products. The helper package offers optional authoring macros.
-
-**Check dependencies before updating.** The 0.3.3 tag follows the `main` branches of AsyncObservable and IOS-CoreBluetooth-Mock. The tag alone cannot lock those APIs. Preserve a working app's `Package.resolved` and the revisions it records. Do not update the old Bluetooth package's AsyncObservable branch to the new API. For an app staying on 0.3.3, verify a clean build from the known working revisions before making any other dependency changes.
 
 The 2.0.0 graph uses version requirements for AsyncObservable 2.x and Swift Collections from 1.1.4. It removes CoreBluetoothMock. The 1.x simulator automatically used the mock. In 2.x the simulator builds the native code without providing that simulated radio. Use app-owned sample values for previews and screen tests. Test the Bluetooth link on a physical device.
 
@@ -65,7 +65,7 @@ The caller retains the powered-on central and supplies a device discovered or re
 | Cancel with `cancelPeripheralConnection(_:)` | `try await central.requestDisconnection(from: device)` requests cancellation for everyone. Observe the terminal state separately. Cancelling one waiting task only ends its wait. |
 | Reuse a characteristic after reconnect | Rediscover with the replacement connection. Use `connection.isCurrent` to reject stale results. A later command can still fail. |
 
-An initial failure or disconnect may carry a Core Bluetooth error. Handle admission failures such as `CentralManager.RequestError.conflictingConnectionOptions` at the call site. A rejected join leaves the existing connection alone.
+An initial failure or disconnect may carry a Core Bluetooth error. Handle rejected requests such as `CentralManager.RequestError.conflictingConnectionOptions` at the call site. A rejected join leaves the existing connection alone.
 
 ## Migrate observation by intent
 
@@ -84,17 +84,18 @@ A latest-value reader can skip intermediate changes. If your old unwrapped loop 
 ## Update discovery, reads and writes
 
 - Use `BluetoothUUID(assignedNumber: 0x180D)`, `BluetoothUUID(existingCBUUID)` or the failable `BluetoothUUID(string:)` for Bluetooth types. The saved peripheral identifier remains a Foundation `UUID`.
-- Keep `scanForPeripheralsStream` for recent device handles. Its buffer keeps the newest 64. Use [advertisement scans](README.md#scan-with-or-without-a-connection) for individual payloads and visible overflow. A recorder leaves `peripheralsScanned` empty. Both the report and manager event use `nil` for unavailable signal strength. Call `await scan.stop()` to end only that advertisement scan.
+- Check your scan options. The 0.3.3 wrapper accepted the options dictionary and ignored it. Both 1.x and 2.x pass it to Core Bluetooth. Requesting duplicates can now produce many more discoveries.
+- Keep `scanForPeripheralsStream` for recent device handles. Its buffer keeps the newest 64. Use [advertisement scans](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/Scanning.md#record-broadcasts) for individual payloads and visible overflow. A recorder leaves `peripheralsScanned` empty. Both the report and manager event use `nil` for unavailable signal strength. Call `await scan.stop()` to end only that advertisement scan.
 - Plural discovery returns arrays in order. Replace dictionary subscripts with a singular lookup when the first match is sufficient. Keep separate instances for repeated UUIDs. `discoverIncludedServices(_:for:)` now performs a real asynchronous, throwing operation.
 - `Descriptor` is a handle valid for one session. Discover descriptors on the connection, read a `DescriptorValue` and call `writeValue(_:for:)` to write descriptor bytes. Use the notification setter for client configuration.
 - `try await connection.readValue(for: characteristic)` throws `.readWhileNotifying` while the switch is on. Use a packet reader or disable the switch and await its confirmation before reading.
-- Both write modes now use `try await`. Check `try await connection.maximumWriteValueLength(for: .withoutResponse)` before framing a long message. [Write completion and cancellation](README.md#send-writes-in-order) have different implications for an application-level retry.
+- Both write modes now use `try await`. Check `try await connection.maximumWriteValueLength(for: .withoutResponse)` before framing a long message. [Write completion and cancellation](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/Writing.md#know-if-it-worked) have different implications for an application-level retry.
 
 ## Notification confirmation
 
 For a continuous subscription to a unique service and characteristic, move the manual discovery and switch code into a single [notification loop](README.md#read-a-heart-rate-monitor). With a manual subscription, register `let replies = characteristic.packets()` first, then call `try await connection.setNotifyValue(true, for: characteristic)`.
 
-The 0.3.3 setter returned `true` for a local match, including an already-disabled switch. When it sent a request it returned the observed Boolean, which could be `false` on a successful disable. Some unreleased builds also returned a confirmation Boolean. Remove Boolean checks for both enable and disable. The new setter returns `Void` and throws on failure.
+The 0.3.3 setter returned `true` for a local match, including an already-disabled switch. When it sent a request it returned the observed Boolean, which could be `false` on a successful disable. Remove Boolean checks for both enable and disable. The new setter returns `Void` and throws on failure.
 
 - A submitted request with a native error throws that error. An error-free callback reporting the opposite state throws `Peripheral.NotificationError.enableRejected` or `.disableRejected`. Even a caller that ignored the old return value must account for this failure path.
 - A failed disable can leave the observed value on while packets stop. Read `isNotifying.current` for the latest observation. If you want delivery again, explicitly request `true` and await fresh confirmation. A failed change can surface to a new passive reader until recovery.

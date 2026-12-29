@@ -2,7 +2,9 @@ extension Peripheral {
   /// Commands tied to one successful connection. A reconnect creates a new identity.
   /// Keep the central manager alive. Dropping this value does not disconnect the device.
   public struct Connection: Sendable, Hashable {
+    /// The device for this session. It can outlive the connection.
     public let peripheral: Peripheral
+    /// The identity of this connection. A reconnect creates a different session.
     public let session: Session
 
     init(_ peripheral: Peripheral, session: Session) {
