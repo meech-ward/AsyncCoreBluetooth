@@ -1,7 +1,5 @@
 # AsyncCoreBluetooth
 
-**Release candidate** · The versioned installation instructions below apply after 2.0.0 ships. To try this branch, clone [AsyncObservable 2.x](https://github.com/meech-ward/AsyncObservable/tree/release/2.x) beside it as `AsyncObservable`. In a temporary copy, use `.package(path: "../AsyncObservable")` for that dependency in `Package.swift`.
-
 I want to connect to a device, ask it for a value, and get that value back in the same function. With AsyncCoreBluetooth, you can do that without coordinating two delegates. For continuous measurements, one loop can follow the device across system reconnects.
 
 **2.x requires Swift 6.4 and uses Apple’s Core Bluetooth directly.** Keep [1.x](https://github.com/meech-ward/AsyncCoreBluetooth/tree/release/1.x) if you need iOS 17 or Nordic’s simulated peripherals. [Moving from 0.3.3 or 1.x](MIGRATION.md) · [Changes](CHANGELOG.md)
