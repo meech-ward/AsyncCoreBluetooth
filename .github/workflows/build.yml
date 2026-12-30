@@ -17,25 +17,6 @@ jobs:
         run: |
           xcodebuild -version
           xcrun swift --version
-      - name: Stage unpublished dependencies on this runner only
-        if: github.ref == 'refs/heads/release/1.x' || github.base_ref == 'release/1.x'
-        run: |
-          set -euo pipefail
-          preview() {
-            local name=$1 revision=$2 index=$3
-            local url="https://github.com/meech-ward/$name.git"
-            local mirror="$RUNNER_TEMP/$name.git"
-            git clone --bare --no-tags --single-branch --branch release/1.x "$url" "$mirror"
-            git -C "$mirror" remote remove origin
-            test "$(git -C "$mirror" rev-parse HEAD)" = "$revision"
-            git -C "$mirror" tag 1.0.0 "$revision"
-            {
-              echo "GIT_CONFIG_KEY_$index=url.file://$mirror.insteadOf"
-              echo "GIT_CONFIG_VALUE_$index=$url"
-            } >> "$GITHUB_ENV"
-          }
-          preview AsyncObservable 2501540cbc9bc7b5862e421395d126b1703b09ab 0
-          echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
       - name: Confirm the adapter and versioned dependencies
         run: |
           xcrun swift package resolve
@@ -62,7 +43,7 @@ jobs:
           import json
           from pathlib import Path
           expected = {
-              "AsyncObservable": "2501540cbc9bc7b5862e421395d126b1703b09ab",
+              "AsyncObservable": "bb185ade00bfab463792c1d7bfc4a24e3a1a1fe8",
           }
           for lock in ['Package.resolved']:
               pins = {p["identity"]: p for p in json.loads(Path(lock).read_text())["pins"]}

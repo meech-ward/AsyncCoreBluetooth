@@ -1,7 +1,5 @@
 # AsyncCoreBluetooth 1.x
 
-**Release candidate** · The versioned installation instructions below apply after 1.0.0 ships. [Try the branch with local packages](MIGRATION.md#try-the-1x-branch).
-
 Scan, connect and read a Bluetooth Low Energy device in one Swift function. AsyncCoreBluetooth handles the central and peripheral delegates for you.
 
 **Upgrading from 0.3.3 or supporting iOS 17?** Use 1.x and [check the migration notes](MIGRATION.md). For a new app using Swift 6.4 on iOS 18 or later, I'd start with [2.x](https://github.com/meech-ward/AsyncCoreBluetooth/tree/release/2.x). Stay on 1.x if you need the simulator's mock devices.

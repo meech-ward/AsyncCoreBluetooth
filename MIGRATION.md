@@ -78,11 +78,3 @@ Use the cached handle’s `observable` for the current label in SwiftUI. Wait fo
 ## Earlier standalone example
 
 The old `.state` properties and `startStream()` predate 0.3. On the main actor use `central.bleState.observable`, `device.identifier` and `device.name.observable` while rendering. Use `await central.start()` and `try await central.scanForPeripheralsStream(withServices:)` to iterate a scan. The similarly named `scanForPeripherals` starts a scan and returns `Void`. See the [SwiftUI examples](Sources/AsyncCoreBluetooth/AsyncCoreBluetooth.docc/SwiftUIIntegration.md).
-
-## Try the 1.x branch
-
-To test the two 1.x branches together without relying on tags, use temporary checkouts.
-
-1. Clone [AsyncCoreBluetooth 1.x](https://github.com/meech-ward/AsyncCoreBluetooth/tree/release/1.x) and [AsyncObservable 1.x](https://github.com/meech-ward/AsyncObservable/tree/release/1.x) into sibling folders named `AsyncCoreBluetooth` and `AsyncObservable`.
-2. In the Bluetooth checkout’s `Package.swift`, replace the AsyncObservable dependency with `.package(path: "../AsyncObservable")`, keeping its trailing comma.
-3. From the Bluetooth checkout run `swift test -c release -j 2` with Xcode selected. To try the package in an app, add the Bluetooth checkout as a local package after removing any conflicting requirements in your test copy.
