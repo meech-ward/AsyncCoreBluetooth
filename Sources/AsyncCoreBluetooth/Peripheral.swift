@@ -11,6 +11,7 @@ import Foundation
 /// - Normal disconnection: `.connected` → `.disconnecting` → `.disconnected`
 /// - Failed connection: `.disconnected` → `.connecting` → `.failedToConnect`
 /// - Unexpected disconnection: `.connected` → `.disconnected(error)`
+/// - System retry: `.connected` → `.disconnected(reason)` → `.connecting`
 ///
 /// Use connectionTransitions(capacity:) for ordered phases and connectionState for the usable connection.
 public enum PeripheralConnectionPhase: Equatable, Sendable {
@@ -178,9 +179,9 @@ public enum PeripheralConnectionPhase: Equatable, Sendable {
     _connectionState.update(
       state,
       session: peripheralDelegate.map { Session(id: $0.session) },
-      restoring: owner?.bleState.current != .poweredOn
+      restoring: owner?.bleState.current != .poweredOn,
+      reconnecting: reconnecting
     )
-    if reconnecting { _connectionState.update(.connecting) }
     notificationsChangedConnection(disconnectError: disconnectError)
   }
 

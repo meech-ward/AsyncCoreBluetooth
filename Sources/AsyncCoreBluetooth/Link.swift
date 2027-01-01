@@ -49,14 +49,22 @@ final class LinkStorage {
     history.subscribe(capacity: capacity, initial: current)
   }
 
-  func update(_ phase: PeripheralConnectionPhase, session: Peripheral.Session? = nil, restoring: Bool = false) {
+  func update(
+    _ phase: PeripheralConnectionPhase,
+    session: Peripheral.Session? = nil,
+    restoring: Bool = false,
+    reconnecting: Bool = false
+  ) {
     let outer = publishing
     publishing = true
     defer { publishing = outer }
-    let link = Peripheral.Link(phase: phase, session: session, restoring: restoring)
+    // A system retry is already in progress when the disconnect arrives.
+    // Another actor can read between any two sends, even in one Bluetooth actor turn.
+    let link = Peripheral.Link(phase: reconnecting ? .connecting : phase, session: session, restoring: restoring)
     source.send(link)
     if !link.isRestoring { settle(link) }
     history.send(phase)
+    if reconnecting { history.send(.connecting) }
   }
 
   // The SDK reported the radio connection earlier. Make its session usable

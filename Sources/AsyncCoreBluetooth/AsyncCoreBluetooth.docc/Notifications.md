@@ -99,4 +99,7 @@ Core Bluetooth delivers both through one callback, so the library refuses anythi
 
 **Notifications were already on when you discovered the characteristic.** This can happen when iOS restores a subscription. The loop listens and leaves them on when it stops. You can still turn them off with `setNotifyValue`.
 
-**Turning notifications off failed.** `isNotifying` can still be true while no packets arrive. To start again, call `setNotifyValue(true, for:)`. This requests a fresh confirmation. A new reader can still receive the earlier failure until the switch recovers. If you cancel an issued change, a conflicting request can throw `notificationChangeInProgress` until the callback arrives or the session ends.
+**Turning notifications off failed.** `isNotifying` can still be true while no packets arrive. If a change is still pending, wait for its callback or end the session. Cancellation alone doesn’t free the switch.
+
+- **You control the switch.** Register `packets()` and explicitly call `setNotifyValue(true, for:)` for fresh confirmation. Verify that a new packet arrives.
+- **You want a managed loop.** A new reader can receive the earlier failure while the switch still reports on. A manual enable leaves it under manual control, so a managed reader can then get `alreadyNotifying`. After all readers and cleanup have finished, the owner can explicitly request `setNotifyValue(false, for:)` on the same characteristic. Wait for a successful off before starting the managed loop. If you own the connection, reconnecting and discovering a fresh handle is another option. Never take the switch from a running reader.

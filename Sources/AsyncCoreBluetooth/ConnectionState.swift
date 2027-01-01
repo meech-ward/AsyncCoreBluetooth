@@ -6,6 +6,8 @@ public enum PeripheralConnectionState: Equatable, Sendable, CustomStringConverti
   /// Also the initial state. A missing error alone cannot tell you whether anyone tried to connect.
   case disconnected(CBError?)
   /// A new attempt or a system reconnect is in progress.
+  /// A system retry goes straight here. Use `connectionTransitions(capacity:)`
+  /// to also record the preceding disconnect and its reason.
   case connecting
   /// Core Bluetooth has restored the link. Wait for readiness before issuing commands.
   case restoring

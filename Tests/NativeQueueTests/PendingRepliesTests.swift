@@ -1,5 +1,3 @@
-import CoreBluetooth
-import Foundation
 import Testing
 
 @testable import AsyncCoreBluetooth
@@ -34,17 +32,14 @@ private enum Failure: Error { case rejected }
 
 @BluetoothActor
 struct PendingRepliesTests {
-  private func attribute() -> CBMutableCharacteristic {
-    CBMutableCharacteristic(type: CBUUID(string: "2A19"), properties: .read, value: nil, permissions: .readable)
-  }
+  private final class Attribute {}
 
-  @Test("Same UUID, independent replies. A failure advances only its own queue")
+  @Test("A failure advances only the queue for its own instance")
   func instances() async throws {
-    let a = attribute()
-    let b = attribute()
+    let a = Attribute()
+    let b = Attribute()
     let ka = ObjectIdentifier(a)
     let kb = ObjectIdentifier(b)
-    #expect(a.uuid == b.uuid && ka != kb)
     let r = Recorder()
     let q = r.replies
     let first = try await r.submit(1, to: ka, after: 0)
@@ -66,7 +61,7 @@ struct PendingRepliesTests {
 
   @Test("An issued cancellation consumes its reply. A waiting cancellation sends nothing")
   func cancellation() async throws {
-    let a = attribute()
+    let a = Attribute()
     let k = ObjectIdentifier(a)
     let r = Recorder()
     let q = r.replies
@@ -96,7 +91,7 @@ struct PendingRepliesTests {
 
   @Test("Invalidation after a reply discards the next command before deferred issuance")
   func invalidation() async throws {
-    let a = attribute()
+    let a = Attribute()
     let k = ObjectIdentifier(a)
     let r = Recorder()
     let q = r.replies
@@ -113,7 +108,7 @@ struct PendingRepliesTests {
 
   @Test("A deferred head is still cancellable before its command starts")
   func deferredCancellation() async throws {
-    let a = attribute()
+    let a = Attribute()
     let k = ObjectIdentifier(a)
     let r = Recorder()
     let q = r.replies

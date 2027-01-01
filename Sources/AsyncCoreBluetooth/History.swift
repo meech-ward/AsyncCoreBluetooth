@@ -16,6 +16,7 @@ extension Peripheral {
   ///
   /// Register before connecting to capture the first transition. The initial phase
   /// counts toward capacity. A slow reader drains its buffer before `HistoryError.overflow`.
+  /// A system retry records both `.disconnected(reason)` and `.connecting` in order.
   /// For a connection you can send commands on, use `connectionState` or `connect`.
   public func connectionTransitions(capacity: Int = 64) -> AsyncThrowingStream<PeripheralConnectionPhase, any Error> {
     _connectionState.transitions(capacity: capacity)
