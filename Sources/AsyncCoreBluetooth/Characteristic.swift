@@ -37,8 +37,8 @@ import os
   public nonisolated let error: BluetoothState<Error?>
 
   /// The last notification or indication state reported by Core Bluetooth.
-  /// A failed disable can leave this true while no packets arrive. To resume,
-  /// explicitly call setNotifyValue(true, for:) and await its confirmation.
+  /// A failed disable can leave this true while no packets arrive. For manual
+  /// delivery, explicitly enable again. To resume managed delivery, see <doc:Notifications>.
   public nonisolated let isNotifying: BluetoothState<Bool>
 
   /// The descriptors found by ``Peripheral/Connection/discoverDescriptors(for:)``,

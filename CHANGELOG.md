@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- During a system reconnect, `connectionState` now goes directly to `.connecting`. In 2.0.0 another actor could briefly see `.disconnected` and stop listening. Use `connectionTransitions()` for both phases and the disconnect reason. A final disconnect still ends the attempt.
+
 ## 2.0.0 · Swift 6.4
 
 See [migration from 0.3.3 or 1.x](MIGRATION.md) for source and runtime changes.
