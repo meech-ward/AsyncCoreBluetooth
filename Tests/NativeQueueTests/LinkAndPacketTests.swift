@@ -76,6 +76,19 @@ struct LinkAndPacketTests {
     #expect(phases == [.connected, .disconnected(reason), .connecting, .connected, .disconnected(nil)])
   }
 
+  @Test("A caller already waiting through a retry gets the final failure")
+  func retryFailure() async {
+    let link = LinkStorage(.connecting, session: nil)
+    let waiting = link.ticket()
+    link.update(.disconnected(CBError(.connectionTimeout)), reconnecting: true)
+
+    let failure = CBError(.connectionFailed)
+    link.update(.failedToConnect(failure))
+    #expect(link.current == .failedToConnect(failure))
+    _ = consume link
+    await #expect(throws: failure) { try await waiting.value }
+  }
+
   @Test("A late caller gets the original result across failure and reconnect")
   func delayed() async throws {
     let link = LinkStorage(.connecting, session: nil)

@@ -28,7 +28,9 @@ If something else is already connecting to the device, `connect` joins that atte
 
 ### Reconnect
 
-`autoReconnect` asks the system to reconnect after an established link drops. When Core Bluetooth reports a retry in progress, `connectionState` goes directly to `.connecting`. Keep listening. Register `await device.connectionTransitions()` in advance if you also want the preceding `.disconnected(reason)` event. A final disconnect still appears in both.
+`autoReconnect` asks the system to reconnect after an established link drops. When Core Bluetooth reports a retry in progress, `connectionState` goes directly to `.connecting`. A `connect` call already waiting for that attempt keeps waiting.
+
+Keep listening for a new connection. If you stop when the attempt ends, handle both `.failedToConnect(error)` and `.disconnected(reason)`. Register `await device.connectionTransitions()` in advance if you also want the interruption and its reason before each retry.
 
 A managed `notifications` loop follows a system reconnect. For other setup steps, watch for a new connection. Here `configure` performs work that’s safe to repeat.
 
